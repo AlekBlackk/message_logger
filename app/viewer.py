@@ -16,13 +16,42 @@ import json
 import mimetypes
 import os
 import sqlite3
+import subprocess
+from contextlib import closing
+from functools import lru_cache
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from threading import BoundedSemaphore
+from urllib.parse import parse_qs, urlencode, urlparse
 
 BASE_DIR = Path(__file__).resolve().parents[1]
 PAGE_SIZE = 50
+PREVIEW_WORKERS = BoundedSemaphore(2)
+
+
+@lru_cache(maxsize=128)
+def _video_preview(path: Path, size: int, modified_ns: int) -> bytes:
+    # File metadata in the cache key invalidates a frame when media is replaced.
+    with PREVIEW_WORKERS:
+        try:
+            result = subprocess.run(
+                [
+                    "ffmpeg", "-nostdin", "-loglevel", "error",
+                    "-protocol_whitelist", "file",
+                    "-format_whitelist", "mov,matroska,webm,avi,mpeg,mpegts,flv,ogg",
+                    "-threads", "1", "-i", str(path), "-map", "0:v:0", "-an",
+                    "-filter_threads", "1",
+                    "-vf", "scale=320:320:force_original_aspect_ratio=decrease,thumbnail=12",
+                    "-frames:v", "1", "-c:v", "mjpeg", "-threads", "1",
+                    "-f", "image2pipe", "pipe:1",
+                ],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                check=True, timeout=10,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return b""
+    return result.stdout
 
 PAGE = r"""<!doctype html>
 <html lang="ru">
@@ -31,41 +60,47 @@ PAGE = r"""<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Удалённые сообщения</title>
 <style>
-:root{--bg:#f4f5f7;--card:#fff;--text:#1b1f24;--muted:#6b7280;--line:#e3e6ea;--accent:#2563eb;--del:#dc2626;--edit:#d97706;--hh:0px}
-@media (prefers-color-scheme:dark){:root{--bg:#0f1216;--card:#181c22;--text:#e6e8eb;--muted:#8b93a0;--line:#262b33;--accent:#60a5fa;--del:#f87171;--edit:#fbbf24}}
+:root{--bg:#f3f4f8;--card:#fff;--text:#14171c;--muted:#6b7280;--line:#e4e7ee;--accent:#3b6cf6;--accent-soft:#3b6cf61a;--del:#e0453a;--edit:#d98a06;--hh:0px;--shadow:0 1px 2px #0000000d,0 4px 14px #0000000a}
+@media (prefers-color-scheme:dark){:root{--bg:#0b0e13;--card:#151a22;--text:#e7eaf0;--muted:#8a93a3;--line:#232a35;--accent:#6f9bff;--accent-soft:#6f9bff22;--del:#ff6b61;--edit:#f5b93a;--shadow:0 1px 2px #0006,0 6px 20px #0003}}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
-header{position:sticky;top:0;z-index:10;background:var(--bg);border-bottom:1px solid var(--line);padding:10px 16px}
-.bar{max-width:900px;margin:0 auto;display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 "Segoe UI Variable","Segoe UI",system-ui,-apple-system,sans-serif}
+header{position:sticky;top:0;z-index:10;background:color-mix(in srgb,var(--bg) 82%,transparent);backdrop-filter:blur(14px);border-bottom:1px solid var(--line);padding:12px 16px}
+.bar{max-width:920px;margin:0 auto;display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center}
 .bar+.bar{margin-top:8px}
-input,select,button{font:inherit;color:var(--text);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px 9px}
-button{cursor:pointer}
-#q{flex:1 1 200px;min-width:0}
-select{max-width:200px}
-.seg{display:flex}.seg button{border-radius:0}.seg button:first-child{border-radius:8px 0 0 8px}.seg button:last-child{border-radius:0 8px 8px 0;border-left:0}
+input,select,button{font:inherit;color:var(--text);background:var(--card);border:1px solid var(--line);border-radius:10px;padding:7px 10px;transition:border-color .15s,background .15s}
+input:focus,select:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+button{cursor:pointer}button:hover{border-color:var(--accent)}
+#q{flex:1 1 220px;min-width:0}
+select{max-width:210px}
+.seg{display:flex;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:2px}.seg button{border:0;border-radius:8px;background:none;padding:5px 12px}
 .on{background:var(--accent)!important;border-color:var(--accent)!important;color:#fff!important}
-.chips{display:flex;gap:4px}.chips button{padding:4px 10px;border-radius:99px;font-size:13px}
+.chips{display:flex;gap:4px}.chips button{padding:4px 11px;border-radius:99px;font-size:13px}
 .dates{display:flex;gap:4px;align-items:center;color:var(--muted)}
-.dates input{padding:4px 6px;width:140px}
+.dates input{padding:5px 7px;width:140px}
 #count{margin-left:auto;color:var(--muted);font-size:13px}
 #reset{color:var(--accent);background:none;border:0;padding:4px}
-main{max-width:900px;margin:0 auto;padding:0 16px 64px}
-.day{position:sticky;top:var(--hh);z-index:5;background:var(--bg);padding:10px 0 6px;color:var(--muted);font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.05em}
-.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 12px;margin-bottom:6px}
-.meta{display:flex;flex-wrap:wrap;gap:2px 10px;align-items:baseline;font-size:12px;color:var(--muted)}
-.meta b{color:var(--text);font-weight:600;font-size:13px}
-.badge{font-size:10px;font-weight:700;border-radius:99px;padding:0 7px;border:1px solid currentColor}
-.badge.del{color:var(--del)}.badge.edit{color:var(--edit)}
-.text{white-space:pre-wrap;word-break:break-word;margin-top:3px;cursor:pointer}
-.text.clamp{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
-.media{margin-top:6px;color:var(--muted)}
-.media img,.media video{max-width:100%;max-height:260px;border-radius:8px;display:block}
+main{max-width:920px;margin:0 auto;padding:0 16px 64px}
+.day{position:sticky;top:var(--hh);z-index:5;display:flex;justify-content:center;padding:12px 0 8px;pointer-events:none}
+.day span{background:var(--card);border:1px solid var(--line);box-shadow:var(--shadow);border-radius:99px;padding:3px 12px;color:var(--muted);font-size:12px;font-weight:600}
+.card{display:flex;gap:12px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px;margin-bottom:8px;box-shadow:var(--shadow)}
+.ava{flex:none;width:38px;height:38px;border-radius:50%;display:grid;place-items:center;color:#fff;font-weight:700;font-size:15px;text-decoration:none}
+.body{flex:1;min-width:0}
+.meta{display:flex;flex-wrap:wrap;gap:2px 8px;align-items:center;font-size:12px;color:var(--muted)}
+.name{color:var(--text);font-weight:650;font-size:14px;text-decoration:none}a.name:hover{color:var(--accent)}
+.uid{font:11px ui-monospace,Consolas,monospace;background:var(--accent-soft);color:var(--accent);border:0;border-radius:6px;padding:1px 6px}
+.uid:hover{filter:brightness(1.2)}
+.badge{font-size:10px;font-weight:700;border-radius:99px;padding:1px 8px;text-transform:uppercase;letter-spacing:.03em}
+.badge.del{color:var(--del);background:color-mix(in srgb,var(--del) 14%,transparent)}.badge.edit{color:var(--edit);background:color-mix(in srgb,var(--edit) 14%,transparent)}
+.text{white-space:pre-wrap;word-break:break-word;margin-top:4px;cursor:pointer}
+.text.clamp{display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
+.media{margin-top:8px;color:var(--muted)}
+.media img,.media video{max-width:100%;max-height:300px;border-radius:10px;display:block}
 .media a{color:var(--accent)}
-.edits{margin-top:6px;border-left:3px solid var(--edit);padding-left:10px;font-size:13px}
+.edits{margin-top:8px;border-left:3px solid var(--edit);padding-left:10px;font-size:13px}
 .edits .old{color:var(--muted);text-decoration:line-through;white-space:pre-wrap;word-break:break-word}
 .edits .new{white-space:pre-wrap;word-break:break-word;margin-bottom:4px}
 .end{text-align:center;color:var(--muted);padding:24px 0}
-#top{position:fixed;right:18px;bottom:18px;z-index:20;border-radius:99px;padding:8px 14px;box-shadow:0 2px 10px #0004}
+#top{position:fixed;right:18px;bottom:18px;z-index:20;border-radius:99px;padding:9px 16px;box-shadow:var(--shadow)}
 </style>
 </head>
 <body>
@@ -128,31 +163,62 @@ function mediaBlock(m) {
   const box = el("div", "media");
   const mime = m.media_mime || "";
   if (mime.startsWith("image/")) { const i = el("img"); i.loading = "lazy"; i.src = m.media_url; box.append(i); }
-  else if (mime.startsWith("video/")) { const v = el("video"); v.controls = true; v.preload = "none"; v.src = m.media_url; box.append(v); }
+  else if (mime.startsWith("video/")) {
+    const v = el("video");
+    v.controls = true;
+    v.preload = "none";
+    if (m.preview_url) v.poster = m.preview_url;
+    v.src = m.media_url;
+    box.append(v);
+  }
   else if (mime.startsWith("audio/")) { const a = el("audio"); a.controls = true; a.preload = "none"; a.src = m.media_url; box.append(a); }
   else { const a = el("a", "", "Скачать: " + (m.media_type || "файл")); a.href = m.media_url; box.append(a); }
   return box;
 }
 
+// Telegram has no public profile URL by numeric id; tg:// opens the profile in the desktop/mobile app.
+const profileUrl = id => "tg://user?id=" + id;
+const avatarColor = id => "hsl(" + (Math.abs(Number(id) || 0) * 47 % 360) + " 55% 50%)";
+
+function avatar(m) {
+  const a = el(m.sender_id ? "a" : "div", "ava", (m.sender_name || "?").trim().charAt(0).toUpperCase() || "?");
+  a.style.background = avatarColor(m.sender_id);
+  if (m.sender_id) { a.href = profileUrl(m.sender_id); a.title = "Открыть профиль в Telegram"; }
+  return a;
+}
+
 function card(m) {
   const c = el("div", "card");
+  const body = el("div", "body");
   const meta = el("div", "meta");
-  meta.append(el("b", "", m.sender_name || "—"), el("span", "", "в " + (m.chat_title || "—")), el("span", "", fmtTime(m.date)));
+  const name = el(m.sender_id ? "a" : "span", "name", m.sender_name || "—");
+  if (m.sender_id) { name.href = profileUrl(m.sender_id); name.title = "Открыть профиль в Telegram"; }
+  meta.append(name);
+  if (m.sender_id) {
+    const uid = el("button", "uid", "ID " + m.sender_id);
+    uid.title = "Скопировать ID";
+    uid.onclick = () => navigator.clipboard.writeText(String(m.sender_id)).then(() => {
+      uid.textContent = "скопировано"; setTimeout(() => uid.textContent = "ID " + m.sender_id, 1200);
+    });
+    meta.append(uid);
+  }
+  meta.append(el("span", "", "в " + (m.chat_title || "—")), el("span", "", fmtTime(m.date)));
   if (m.deleted) meta.append(el("span", "badge del", "удалено"));
   if (m.edits.length) meta.append(el("span", "badge edit", "изменено ×" + m.edits.length));
-  c.append(meta);
+  c.append(avatar(m), body);
+  body.append(meta);
   if (m.text) {
     const t = el("div", "text clamp", m.text);
     t.title = "Нажмите, чтобы развернуть";
     t.onclick = () => t.classList.toggle("clamp");
-    c.append(t);
+    body.append(t);
   }
   const media = mediaBlock(m);
-  if (media) c.append(media);
+  if (media) body.append(media);
   if (m.edits.length) {
     const box = el("div", "edits");
     for (const e of m.edits) box.append(el("div", "old", e.old_text || "—"), el("div", "new", e.new_text || "—"));
-    c.append(box);
+    body.append(box);
   }
   return c;
 }
@@ -167,7 +233,7 @@ async function loadMore() {
   let lastDay = list.dataset.lastDay || "";
   for (const m of data.items) {
     const k = dayKey(m.date);
-    if (k !== lastDay) { list.append(el("div", "day", fmtDay(m.date))); lastDay = k; }
+    if (k !== lastDay) { { const d = el("div", "day"); d.append(el("span", "", fmtDay(m.date))); list.append(d); }; lastDay = k; }
     list.append(card(m));
   }
   list.dataset.lastDay = lastDay;
@@ -375,6 +441,8 @@ class ViewerHandler(BaseHTTPRequestHandler):
             self._messages(query)
         elif url.path == "/media":
             self._media(query)
+        elif url.path == "/preview":
+            self._preview(query)
         else:
             self._send(404, b"not found", "text/plain")
 
@@ -428,14 +496,18 @@ class ViewerHandler(BaseHTTPRequestHandler):
             "SELECT old_text, new_text, date FROM edits WHERE chat_id = ? AND msg_id = ? ORDER BY date",
             (row["chat_id"], row["msg_id"]),
         ).fetchall()
-        media_url, media_mime = None, None
+        media_url, media_mime, preview_url = None, None, None
         if row["media_path"] and self._media_file(row["media_path"]):
-            media_url = f"/media?db={db_name}&chat={row['chat_id']}&msg={row['msg_id']}"
+            query = urlencode({"db": db_name, "chat": row["chat_id"], "msg": row["msg_id"]})
+            media_url = f"/media?{query}"
             media_mime = mimetypes.guess_type(row["media_path"])[0]
+            if media_mime and media_mime.startswith("video/"):
+                preview_url = f"/preview?{query}"
         return {
             "chat_id": row["chat_id"], "msg_id": row["msg_id"], "chat_title": row["chat_title"],
-            "sender_name": row["sender_name"], "text": row["text"], "media_type": row["media_type"],
-            "media_url": media_url, "media_mime": media_mime, "date": row["date"],
+            "sender_id": row["sender_id"], "sender_name": row["sender_name"], "text": row["text"], "media_type": row["media_type"],
+            "media_url": media_url, "media_mime": media_mime, "preview_url": preview_url,
+            "date": row["date"],
             "deleted": bool(row["deleted"]), "edits": [dict(e) for e in edits],
         }
 
@@ -447,21 +519,39 @@ class ViewerHandler(BaseHTTPRequestHandler):
             return candidate
         return None
 
-    def _media(self, query: dict) -> None:
-        conn = self._connect(query.get("db", [""])[0])
+    def _attachment(self, query: dict) -> Path | None:
         chat, msg = _int_param(query, "chat"), _int_param(query, "msg")
-        if conn is None or chat is None or msg is None:
-            self._send(404, b"not found", "text/plain")
-            return
-        with conn:
+        if chat is None or msg is None:
+            return None
+        conn = self._connect(query.get("db", [""])[0])
+        if conn is None:
+            return None
+        with closing(conn):
             row = conn.execute("SELECT media_path FROM messages WHERE chat_id = ? AND msg_id = ?", (chat, msg)).fetchone()
-        conn.close()
-        path = self._media_file(row["media_path"]) if row and row["media_path"] else None
+        return self._media_file(row["media_path"]) if row and row["media_path"] else None
+
+    def _media(self, query: dict) -> None:
+        path = self._attachment(query)
         if path is None:
             self._send(404, b"not found", "text/plain")
             return
         mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
         self._send(200, path.read_bytes(), mime)
+
+    def _preview(self, query: dict) -> None:
+        path = self._attachment(query)
+        mime = mimetypes.guess_type(path.name)[0] if path else None
+        if path and mime and mime.startswith("video/"):
+            try:
+                stat = path.stat()
+            except OSError:
+                pass
+            else:
+                frame = _video_preview(path, stat.st_size, stat.st_mtime_ns)
+                if frame:
+                    self._send(200, frame, "image/jpeg")
+                    return
+        self._send(404, b"not found", "text/plain")
 
 
 def main() -> None:
