@@ -4,8 +4,8 @@ Read-only: opens every database with mode=ro, so it can run next to the bot.
 Binds to localhost by default — reach it through an SSH tunnel, or set
 --host 0.0.0.0 together with VIEWER_TOKEN.
 
-    python3 viewer.py                      # all *.db in the current folder
-    python3 viewer.py --db messages.db --db acc2.db --port 8080
+    python -m app.viewer                      # all *.db in data/
+    python -m app.viewer --db data/sadmoreee.db --db data/pump_it_up.db --port 8080
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(__file__).resolve().parents[1]
 PAGE_SIZE = 50
 
 PAGE = r"""<!doctype html>
@@ -468,16 +468,17 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Веб-просмотр удалённых и изменённых сообщений.")
     parser.add_argument(
         "--db", action="append", metavar="ФАЙЛ[=НАЗВАНИЕ]",
-        help="Файл БД и, через =, название в списке (можно несколько раз). По умолчанию все *.db в папке.",
+        help="Файл БД и, через =, название в списке (можно несколько раз). По умолчанию все *.db в data/.",
     )
     parser.add_argument("--host", default="127.0.0.1", help="Адрес (по умолчанию только localhost)")
     parser.add_argument("--port", type=int, default=8080)
     args = parser.parse_args()
 
-    specs = [spec.partition("=") for spec in args.db] if args.db else [(str(p), "", "") for p in sorted(BASE_DIR.glob("*.db"))]
-    paths = [(Path(path), label) for path, _, label in specs]
-    ViewerHandler.databases = {p.name: p.resolve() for p, _ in paths if p.exists()}
-    ViewerHandler.labels = {p.name: label for p, label in paths if label}
+    specs = [spec.partition("=") for spec in args.db] if args.db else [(str(p), "", "") for p in sorted((BASE_DIR / "data").glob("*.db"))]
+    paths = [(Path(path).resolve(), label) for path, _, label in specs]
+    entries = [(os.path.relpath(path, BASE_DIR), path, label) for path, label in paths if path.is_file()]
+    ViewerHandler.databases = {key: path for key, path, _ in entries}
+    ViewerHandler.labels = {key: label for key, _, label in entries if label}
     if not ViewerHandler.databases:
         raise SystemExit("Не найдено ни одной базы данных (*.db)")
     ViewerHandler.token = os.environ.get("VIEWER_TOKEN", "")

@@ -6,7 +6,10 @@ import sqlite3
 from pathlib import Path
 
 
-def export_to_html(db_path: str = "messages.db", output_path: str = "deleted_messages.html"):
+def export_to_html(
+    db_path: str = "data/messages.db",
+    output_path: str = "data/exports/deleted_messages.html",
+) -> None:
     if not Path(db_path).exists():
         print(f"База {db_path} не найдена!")
         return
@@ -203,6 +206,7 @@ def export_to_html(db_path: str = "messages.db", output_path: str = "deleted_mes
 
     content = html_template.replace("__COUNT__", str(total_count)).replace("__ROWS__", rows_html)
 
+    Path(output_path).parent.mkdir(parents=True, exist_ok=True)
     with open(output_path, "w", encoding="utf-8") as f:
         f.write(content)
 

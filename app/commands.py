@@ -11,10 +11,10 @@ from typing import Awaitable, Callable
 
 from telethon import events, utils
 
-import reports
-from config import Config
-from handlers import MessageLogger
-from storage import Storage
+from app import reports
+from app.config import Config
+from app.handlers import MessageLogger
+from app.storage import Storage
 
 log = logging.getLogger(__name__)
 
@@ -228,11 +228,19 @@ class CommandHandler:
         age_desc = f", за последние {days} дн." if days is not None else ""
 
         count, media_count = self.storage.count_purge_candidates(cutoff_ts, chat_id)
+        archive_count, archive_media_count = self.storage.count_purge_candidates(
+            cutoff_ts, chat_id, archive=True
+        )
+        archive_desc = (
+            f" В архиве: {archive_count} сообщений ({archive_media_count} с медиа)."
+            if self.storage.archive_path.is_file()
+            else ""
+        )
         orphans = self._find_orphans()
         orphan_count = len(orphans)
         orphan_bytes = sum(self._path_size(p) for p in orphans)
 
-        if count == 0 and orphan_count == 0:
+        if count == 0 and archive_count == 0 and orphan_count == 0:
             await self.logger.send_report(f"Нечего чистить: {scope_label}{age_desc}.")
             return
 
@@ -246,7 +254,7 @@ class CommandHandler:
         if not confirm:
             await self.logger.send_report(
                 f"⚠️ Под удаление попадёт {count} сообщений ({media_count} с медиа) "
-                f"— {scope_label}{age_desc}.{orphan_desc}\n"
+                f"— {scope_label}{age_desc}.{archive_desc}{orphan_desc}\n"
                 "Для удаления повтори команду с confirm в конце."
             )
             return
@@ -279,7 +287,8 @@ class CommandHandler:
         )
         await self.logger.send_report(
             f"✅ Удалено {count} сообщений, медиафайлов удалено {removed} "
-            f"из {media_count}{orphan_result} — {scope_label}{age_desc}."
+            f"из {media_count + archive_media_count}{orphan_result} — {scope_label}{age_desc}."
+            + (f" Из архива удалено {archive_count} сообщений." if archive_desc else "")
         )
 
     async def _clear(self, event, arg: str) -> None:
@@ -295,6 +304,9 @@ class CommandHandler:
                 )
                 return
             since_ts = int(time.time()) - int(arg) * 86400
+        if self.logger.report_bot is not None:
+            await self._clear_bot_dialog(event, since_ts)
+            return
         report_ids = self.storage.report_message_ids(since_ts)
         if not report_ids:
             await self.logger.send_report("Нечего чистить: подходящих отчётов бота нет.")
@@ -310,6 +322,29 @@ class CommandHandler:
             await self.logger.send_report(f"⚠️ /clear: {exc}")
             return
         self.storage.forget_report_messages(report_ids)
+
+    async def _clear_bot_dialog(self, event, since_ts: int | None) -> None:
+        # Bot API and the user session can see different message IDs. Use
+        # the user's history so stored IDs from Saved Messages stay untouched.
+        command_id = getattr(event.message, "id", None)
+        batch = [command_id] if command_id is not None else []
+        try:
+            async for message in self.client.iter_messages(
+                self.log_target_id, from_user=self.log_target_id
+            ):
+                if since_ts is not None and message.date.timestamp() < since_ts:
+                    break
+                if message.out or message.sender_id != self.log_target_id:
+                    continue
+                batch.append(message.id)
+                if len(batch) >= 100:
+                    await self.client.delete_messages(self.log_target_id, batch)
+                    batch.clear()
+            if batch:
+                await self.client.delete_messages(self.log_target_id, batch)
+        except Exception:
+            log.exception("clear: cannot delete reports from the bot dialog")
+            await self.logger.send_report("⚠️ /clear: не удалось удалить отчёты.")
 
     def _find_orphans(self) -> list[Path]:
         """Media files on disk with no matching media_path in any row —

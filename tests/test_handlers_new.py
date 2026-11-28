@@ -3,9 +3,9 @@ import types
 import pytest
 from telethon.tl.types import Chat, User
 
-from config import Config
-from handlers import MessageLogger
-from storage import Storage, StoredMessage
+from app.config import Config
+from app.handlers import MessageLogger
+from app.storage import Storage, StoredMessage
 
 pytestmark = pytest.mark.asyncio
 

@@ -17,9 +17,10 @@ from telethon.errors import (
 )
 from telethon.tl.types import DocumentAttributeAnimated
 
-import reports
-from config import Config
-from storage import Storage, StoredMessage
+from app import reports
+from app.config import Config
+from app.report_bot import ReportBot
+from app.storage import Storage, StoredMessage
 
 _SAFE_EXT_RE = re.compile(r"^\.[A-Za-z0-9]{1,10}$")
 
@@ -51,6 +52,7 @@ class MessageLogger:
         watch_ids: set[int],
         ignore_ids: set[int],
         log: logging.Logger | None = None,
+        report_bot: ReportBot | None = None,
     ) -> None:
         self.client = client
         self.storage = storage
@@ -59,6 +61,7 @@ class MessageLogger:
         self.watch_ids = watch_ids
         self.ignore_ids = ignore_ids
         self.log = log or logging.getLogger(__name__)
+        self.report_bot = report_bot
         # get_entity per message triggers FloodWait — keep names in memory instead
         self._names: dict[int, str] = {}
         self._titles: dict[int, str] = {}
@@ -330,13 +333,17 @@ class MessageLogger:
             if isinstance(msg_id, int):
                 self.storage.add_report_message(msg_id, int(time.time()))
 
-    async def _send_file(self, *args, **kwargs):
-        sent = await self.client.send_file(*args, **kwargs)
+    async def _send_file(self, target: int, path: str, **kwargs):
+        if self.report_bot is not None:
+            return await self.report_bot.send_file(path, **kwargs)
+        sent = await self.client.send_file(target, path, **kwargs)
         self._track_report(sent)
         return sent
 
-    async def _send_message(self, *args, **kwargs):
-        sent = await self.client.send_message(*args, **kwargs)
+    async def _send_message(self, target: int, text: str, **kwargs):
+        if self.report_bot is not None:
+            return await self.report_bot.send_message(text, **kwargs)
+        sent = await self.client.send_message(target, text, **kwargs)
         self._track_report(sent)
         return sent
 

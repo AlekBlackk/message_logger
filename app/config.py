@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from dotenv import dotenv_values
@@ -41,6 +42,7 @@ class Config:
     proxy_host: str
     proxy_port: int
     log_reply_media: bool = True
+    report_bot_token: str = field(default="", repr=False)
 
     @property
     def max_media_bytes(self) -> int:
@@ -95,7 +97,7 @@ def _as_int(values: dict, key: str, default: int | None) -> int:
         raise ConfigError(f"{key} must be an integer, got {raw!r}") from exc
 
 
-def load_config(env_path: str = ".env") -> Config:
+def load_config(env_path: str = "config/.env") -> Config:
     """Read env_path (falling back to the process environment) into a Config."""
     values: dict[str, str] = {}
     values.update({k: v for k, v in os.environ.items()})
@@ -168,7 +170,12 @@ def load_config(env_path: str = ".env") -> Config:
             f"{retention_days * 24}, or lower RETENTION_DAYS."
         )
 
+    report_bot_token = (values.get("REPORT_BOT_TOKEN") or "").strip()
+    if report_bot_token and not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", report_bot_token):
+        raise ConfigError("REPORT_BOT_TOKEN: неверный формат токена")
+
     return Config(
+        report_bot_token=report_bot_token,
         api_id=api_id,
         api_hash=api_hash,
         session_name=(values.get("SESSION_NAME") or "logger").strip(),
@@ -204,7 +211,7 @@ def load_config(env_path: str = ".env") -> Config:
     )
 
 
-def load_account_configs(default_env_path: str = ".env") -> list[tuple[str, Config]]:
+def load_account_configs(default_env_path: str = "config/.env") -> list[tuple[str, Config]]:
     """One (label, Config) pair per account. ACCOUNTS_ENV is read from the real
     OS environment, never from a .env file — it names which .env files to load,
     so it can't live inside one of them. It's a comma-separated list of paths;
@@ -227,6 +234,12 @@ def load_account_configs(default_env_path: str = ".env") -> list[tuple[str, Conf
         accounts.append((Path(p).stem, load_config(p)))
 
     _check_no_collisions(paths, accounts)
+    tokens = {cfg.report_bot_token for _, cfg in accounts if cfg.report_bot_token}
+    if len(tokens) > 1:
+        raise ConfigError("REPORT_BOT_TOKEN: у аккаунтов должен быть один общий токен")
+    if tokens:
+        token = tokens.pop()
+        return [(label, replace(cfg, report_bot_token=token)) for label, cfg in accounts]
     return accounts
 
 

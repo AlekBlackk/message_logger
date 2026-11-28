@@ -1,6 +1,6 @@
 import pytest
 
-from storage import StoredMessage
+from app.storage import StoredMessage
 from tests.test_handlers_new import fake_event, make_logger
 
 pytestmark = pytest.mark.asyncio

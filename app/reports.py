@@ -5,7 +5,7 @@ from __future__ import annotations
 import html
 from datetime import datetime, timedelta, timezone
 
-from storage import StoredMessage
+from app.storage import StoredMessage
 
 MAX_TEXT_LEN = 3500
 MSK = timezone(timedelta(hours=3))

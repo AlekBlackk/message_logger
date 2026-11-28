@@ -3,7 +3,7 @@ import types
 
 import pytest
 
-from storage import StoredMessage
+from app.storage import StoredMessage
 from tests.test_handlers_new import make_logger
 
 pytestmark = pytest.mark.asyncio
@@ -587,7 +587,7 @@ async def test_deletion_waits_for_inflight_download_and_attaches_media(tmp_path)
 
 async def test_deletion_inflight_download_timeout(tmp_path, monkeypatch):
     import asyncio
-    import handlers
+    from app import handlers
     from tests.test_handlers_new import fake_event
 
     monkeypatch.setattr(handlers, "DOWNLOAD_TIMEOUT_SEC", 0.05)
@@ -688,7 +688,7 @@ async def test_deletion_gif_includes_animated_attribute(tmp_path):
 
 async def test_deletion_mixed_batch_one_timeout_one_success(tmp_path, monkeypatch):
     import asyncio
-    import handlers
+    from app import handlers
     from tests.test_handlers_new import fake_event
 
     monkeypatch.setattr(handlers, "DOWNLOAD_TIMEOUT_SEC", 0.05)

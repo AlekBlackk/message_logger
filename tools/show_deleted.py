@@ -1,4 +1,4 @@
-"""CLI viewer for deleted messages stored in messages.db."""
+"""CLI viewer for deleted messages stored in data/messages.db."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from pathlib import Path
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Просмотр удалённых сообщений из базы данных.")
-    parser.add_argument("-db", "--database", default="messages.db", help="Путь к файлу БД (по умолчанию messages.db)")
+    parser.add_argument("-db", "--database", default="data/messages.db", help="Путь к файлу БД (по умолчанию data/messages.db)")
     parser.add_argument("-n", "--limit", type=int, default=20, help="Количество выводимых сообщений (по умолчанию 20, 0 = все)")
     parser.add_argument("-s", "--search", type=str, default="", help="Поиск по тексту сообщения, имени или чату")
     args = parser.parse_args()

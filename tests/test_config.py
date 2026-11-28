@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from config import Config, ConfigError, load_account_configs, load_config, parse_chat_list
+from app.config import Config, ConfigError, load_account_configs, load_config, parse_chat_list
 
 
 def test_parse_chat_list_empty():
@@ -417,3 +417,15 @@ def test_load_account_configs_allows_distinct_accounts(tmp_path, monkeypatch):
     monkeypatch.setenv("ACCOUNTS_ENV", f"{env1},{env2}")
     accounts = load_account_configs()
     assert [label for label, _cfg in accounts] == ["acc1", "acc2"]
+
+
+def test_report_bot_token_is_shared_between_accounts(tmp_path, monkeypatch):
+    first = tmp_path / "first.env"
+    second = tmp_path / "second.env"
+    fixture = "API_ID=12345\nAPI_HASH=test\n"
+    first.write_text(fixture + "SESSION_NAME=first\nDB_PATH=first.db\nREPORT_BOT_TOKEN=123456:secret\n")
+    second.write_text(fixture + "SESSION_NAME=second\nDB_PATH=second.db\n")
+    monkeypatch.setenv("ACCOUNTS_ENV", f"{first},{second}")
+    accounts = load_account_configs()
+    assert [cfg.report_bot_token for _, cfg in accounts] == ["123456:secret"] * 2
+    assert "secret" not in repr(accounts)

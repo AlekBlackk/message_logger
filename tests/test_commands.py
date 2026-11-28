@@ -4,9 +4,9 @@ import types
 import pytest
 from telethon.tl.types import Chat
 
-from commands import CommandHandler
-from handlers import MessageLogger
-from storage import Storage
+from app.commands import CommandHandler
+from app.handlers import MessageLogger
+from app.storage import Storage
 from tests.test_handlers_new import make_config
 from tests.test_storage import make_msg
 
@@ -592,4 +592,66 @@ async def test_clear_with_nothing_tracked_says_so(tmp_path):
     handler, client, db, _calls = make_handler(tmp_path)
     await handler.on_command(FakeEvent("/clear"))
     assert "Нечего" in client.sent[-1][1]
+    db.close()
+
+
+async def test_purge_applies_scope_to_working_database_and_own_archive(tmp_path):
+    handler, client, db, _calls = make_handler(tmp_path)
+    archive = Storage(tmp_path / "archive" / "db.sqlite")
+    other_archive = Storage(tmp_path / "archive" / "other.db")
+    now = int(time.time())
+    for database in (db, archive, other_archive):
+        database.save_message(make_msg(chat_id=-1001, msg_id=1, date=now))
+        database.save_message(make_msg(chat_id=-1001, msg_id=2, date=1))
+
+    await handler.on_command(FakeEvent("/purge 1"))
+    assert "архив" in client.sent[-1][1].lower()
+    assert archive.find_message(-1001, 1) is not None
+
+    await handler.on_command(FakeEvent("/purge 1 confirm"))
+    assert db.find_message(-1001, 1) is None
+    assert archive.find_message(-1001, 1) is None
+    assert archive.find_message(-1001, 2) is not None
+    assert other_archive.find_message(-1001, 1) is not None
+    for database in (db, archive, other_archive):
+        database.close()
+
+
+async def test_bot_dialog_clear_deletes_incoming_reports_only(tmp_path):
+    from datetime import datetime, timezone
+    from unittest.mock import AsyncMock
+
+    handler, client, db, _calls = make_handler(tmp_path)
+    handler.logger.report_bot = object()
+    db.add_report_message(999, int(time.time()))
+    db.save_message(make_msg(chat_id=-1001, msg_id=1, date=int(time.time())))
+    client.delete_messages = AsyncMock()
+    now = datetime.now(timezone.utc)
+
+    async def iter_messages(target, *, from_user):
+        assert target == from_user == 777
+        yield types.SimpleNamespace(id=100, sender_id=777, out=False, date=now)
+        yield types.SimpleNamespace(id=101, sender_id=10, out=True, date=now)
+
+    client.iter_messages = iter_messages
+    event = FakeEvent("/clear")
+    event.message.id = 102
+    await handler.on_command(event)
+
+    client.delete_messages.assert_awaited_once_with(777, [102, 100])
+    assert db.report_message_ids() == [999]
+    assert db.find_message(-1001, 1) is not None
+    db.close()
+
+
+async def test_reports_use_bot_transport_without_sending_to_saved_messages(tmp_path):
+    from unittest.mock import AsyncMock
+
+    handler, client, db, _calls = make_handler(tmp_path)
+    send = AsyncMock(return_value=types.SimpleNamespace(id=50))
+    handler.logger.report_bot = types.SimpleNamespace(send_message=send)
+    assert await handler.logger.send_report("Отчёт")
+    send.assert_awaited_once_with("Отчёт", parse_mode="html", link_preview=False)
+    assert client.sent == []
+    assert db.report_message_ids() == []
     db.close()

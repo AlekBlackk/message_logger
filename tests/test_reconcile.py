@@ -1,7 +1,7 @@
 import pytest
 
-import handlers
-from storage import StoredMessage
+from app import handlers
+from app.storage import StoredMessage
 from tests.test_handlers_new import make_logger
 
 pytestmark = pytest.mark.asyncio

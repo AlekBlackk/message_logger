@@ -1,4 +1,4 @@
-from reports import (
+from app.reports import (
     MAX_TEXT_LEN,
     format_deleted,
     format_edited,
@@ -7,7 +7,7 @@ from reports import (
     format_stats,
     truncate,
 )
-from storage import StoredMessage
+from app.storage import StoredMessage
 
 
 def make_msg(**kw):

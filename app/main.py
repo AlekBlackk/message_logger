@@ -13,14 +13,17 @@ from pathlib import Path
 from telethon import TelegramClient, utils
 from telethon.tl.types import Channel
 
-from commands import CommandHandler
-from config import Config, ConfigError, load_account_configs
-from handlers import MessageLogger
-from storage import Storage
+from app.commands import CommandHandler
+from app.config import Config, ConfigError, load_account_configs
+from app.handlers import MessageLogger
+from app.report_bot import BOT_USERNAME, ReportBot, ReportBotError
+from app.storage import Storage
 
 log = logging.getLogger("message_log")
 
 RETENTION_INTERVAL_SEC = 2 * 86400
+ACCOUNT_RETRY_INITIAL_SEC = 60
+ACCOUNT_RETRY_MAX_SEC = 900
 
 
 def setup_logging(cfg: Config) -> None:
@@ -100,6 +103,7 @@ async def load_watch_ids(client, storage: Storage, cfg: Config) -> set[int]:
 
 
 def build_client(cfg: Config) -> TelegramClient:
+    Path(cfg.session_name).parent.mkdir(parents=True, exist_ok=True)
     # catch_up=True makes Telethon fetch the updates missed while the process
     # was down; without it every deletion during a restart is lost for good.
     # connection_retries=-1 retries forever: with the default of 5, a short
@@ -249,14 +253,23 @@ async def run_account(label: str, cfg: Config, stop: asyncio.Event) -> bool:
         return False
     backfill_media_sizes(storage, acc_log)
     client = None
+    report_bot = None
     background: list[asyncio.Task] = []
     ok = False
     try:
         client = build_client(cfg)
         await client.start()
-        acc_log.info("connected as %s", utils.get_display_name(await client.get_me()))
+        account = await client.get_me()
+        acc_log.info("connected as %s", utils.get_display_name(account))
 
-        log_target_id = utils.get_peer_id(await client.get_entity(cfg.log_target))
+        if cfg.report_bot_token:
+            report_bot = ReportBot(cfg.report_bot_token, account.id)
+            log_target_id = await report_bot.verify()
+            entity = await client.get_entity(f"@{BOT_USERNAME}")
+            if utils.get_peer_id(entity) != log_target_id:
+                raise ReportBotError("Telethon и Bot API вернули разные ID бота")
+        else:
+            log_target_id = utils.get_peer_id(await client.get_entity(cfg.log_target))
         watch_ids = await load_watch_ids(client, storage, cfg)
         ignore_ids = await resolve_peer_ids(client, cfg.ignore_chats)
         ignore_ids.add(log_target_id)  # never cache our own reports
@@ -275,6 +288,7 @@ async def run_account(label: str, cfg: Config, stop: asyncio.Event) -> bool:
             watch_ids=watch_ids,
             ignore_ids=ignore_ids,
             log=acc_log,
+            report_bot=report_bot,
         )
         logger.register()
 
@@ -305,6 +319,8 @@ async def run_account(label: str, cfg: Config, stop: asyncio.Event) -> bool:
         disconnected = client.disconnected
         while not stop.is_set() and not disconnected.done():
             await asyncio.sleep(1)
+        if disconnected.done() and not disconnected.cancelled():
+            disconnected.result()
         ok = True
     except Exception:
         acc_log.exception("account %s crashed", label)
@@ -320,6 +336,11 @@ async def run_account(label: str, cfg: Config, stop: asyncio.Event) -> bool:
                 pass
             except Exception:
                 acc_log.exception("account %s: background task cleanup crashed", label)
+        if report_bot is not None:
+            try:
+                await report_bot.close()
+            except Exception:
+                acc_log.exception("account %s: report bot close crashed", label)
         if client is not None:
             try:
                 await client.disconnect()
@@ -330,6 +351,25 @@ async def run_account(label: str, cfg: Config, stop: asyncio.Event) -> bool:
         except Exception:
             acc_log.exception("account %s: storage close crashed", label)
         acc_log.info("stopped cleanly")
+    return ok
+
+
+async def supervise_account(label: str, cfg: Config, stop: asyncio.Event) -> bool:
+    delay = ACCOUNT_RETRY_INITIAL_SEC
+    ok = False
+    while not stop.is_set():
+        started_at = time.monotonic()
+        ok = await run_account(label, cfg, stop) or ok
+        if stop.is_set():
+            break
+
+        if time.monotonic() - started_at >= ACCOUNT_RETRY_MAX_SEC:
+            delay = ACCOUNT_RETRY_INITIAL_SEC
+        log.warning("account %s disconnected; retrying in %ss", label, delay)
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=delay)
+        except asyncio.TimeoutError:
+            delay = min(delay * 2, ACCOUNT_RETRY_MAX_SEC)
     return ok
 
 
@@ -347,7 +387,7 @@ async def run_all(accounts: list[tuple[str, Config]]) -> list:
             pass
 
     return await asyncio.gather(
-        *(run_account(label, cfg, stop) for label, cfg in accounts),
+        *(supervise_account(label, cfg, stop) for label, cfg in accounts),
         return_exceptions=True,
     )
 

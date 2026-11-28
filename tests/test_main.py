@@ -4,7 +4,7 @@ import types
 
 import pytest
 
-import main
+from app import main
 from tests.test_handlers_new import make_config, make_logger
 
 # No module-level pytestmark: asyncio_mode = auto (pytest.ini) already
@@ -225,7 +225,7 @@ async def test_run_account_logs_when_cleanup_disconnect_fails(tmp_path, monkeypa
 
 
 async def test_backfill_media_sizes_fills_in_missing_size(tmp_path):
-    from storage import Storage, StoredMessage
+    from app.storage import Storage, StoredMessage
 
     db = Storage(tmp_path / "db.sqlite")
     media_file = tmp_path / "pic.jpg"
@@ -243,7 +243,7 @@ async def test_backfill_media_sizes_fills_in_missing_size(tmp_path):
 
 
 async def test_backfill_media_sizes_missing_file_gets_zero(tmp_path):
-    from storage import Storage, StoredMessage
+    from app.storage import Storage, StoredMessage
 
     db = Storage(tmp_path / "db.sqlite")
     db.save_message(
@@ -259,7 +259,7 @@ async def test_backfill_media_sizes_missing_file_gets_zero(tmp_path):
 
 
 async def test_backfill_media_sizes_noop_when_nothing_missing(tmp_path):
-    from storage import Storage
+    from app.storage import Storage
 
     db = Storage(tmp_path / "db.sqlite")
     main.backfill_media_sizes(db, logging.getLogger("test"))  # must not raise
@@ -366,6 +366,17 @@ async def test_run_all_isolates_account_failures(tmp_path, monkeypatch, caplog):
     # into the rest of the pytest session, referencing this test's dead stop
     # Event. No test here exercises signal delivery, so a no-op is safe.
     monkeypatch.setattr(main.signal, "signal", lambda *_a, **_kw: None)
+    original_run_account = main.run_account
+    finished = set()
+
+    async def run_until_both_attempted(label, cfg, stop):
+        result = await original_run_account(label, cfg, stop)
+        finished.add(label)
+        if len(finished) == 2:
+            stop.set()
+        return result
+
+    monkeypatch.setattr(main, "run_account", run_until_both_attempted)
 
     with caplog.at_level(logging.ERROR):
         results = await main.run_all([("ok", ok_cfg), ("bad", bad_cfg)])
@@ -425,3 +436,27 @@ def test_build_client_retries_connection_forever(tmp_path):
     account for good; -1 keeps it reconnecting."""
     client = main.build_client(make_config(tmp_path, session_name=str(tmp_path / "s")))
     assert client._connection_retries == -1
+
+
+async def test_account_supervisor_retries_with_backoff(tmp_path, monkeypatch):
+    cfg = make_config(tmp_path)
+    stop = asyncio.Event()
+    outcomes = iter((True, False, True))
+    delays = []
+
+    async def attempt(label, config, stop_event):
+        assert (label, config, stop_event) == ("acc2", cfg, stop)
+        result = next(outcomes)
+        if len(delays) == 2:
+            stop.set()
+        return result
+
+    async def timeout_wait(waiter, timeout):
+        waiter.close()
+        delays.append(timeout)
+        raise asyncio.TimeoutError
+
+    monkeypatch.setattr(main, "run_account", attempt)
+    monkeypatch.setattr(main.asyncio, "wait_for", timeout_wait)
+    assert await main.supervise_account("acc2", cfg, stop)
+    assert delays == [60, 120]

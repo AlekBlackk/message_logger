@@ -2,7 +2,7 @@ import sqlite3
 
 import pytest
 
-from storage import StoredMessage, Storage
+from app.storage import StoredMessage, Storage
 
 
 def make_msg(**kw):

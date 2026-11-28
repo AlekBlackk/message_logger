@@ -5,7 +5,7 @@ import types
 import pytest
 from telethon.tl.types import Chat
 
-import main
+from app import main
 from tests.test_handlers_new import make_config, make_logger
 
 pytestmark = pytest.mark.asyncio

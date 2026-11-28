@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Iterator
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS messages (
@@ -77,7 +79,8 @@ class Storage:
         path = Path(db_path)
         if path.parent and str(path.parent) not in ("", "."):
             path.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(str(path))
+        self.path = path.resolve()
+        self.conn = sqlite3.connect(self.path.as_uri(), uri=True)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.executescript(SCHEMA)
@@ -366,19 +369,35 @@ class Storage:
         return " AND ".join(conditions), params
 
     def count_purge_candidates(
-        self, cutoff_ts: int | None, chat_id: int | None
+        self, cutoff_ts: int | None, chat_id: int | None, *, archive: bool = False
     ) -> tuple[int, int]:
         """Return (message_count, media_count) matching the scope, for a
         /purge dry-run report."""
         where, params = self._purge_conditions(cutoff_ts, chat_id)
-        total = self.conn.execute(
-            f"SELECT COUNT(*) FROM messages WHERE {where}", params
-        ).fetchone()[0]
-        media = self.conn.execute(
-            f"SELECT COUNT(*) FROM messages WHERE {where} AND media_path IS NOT NULL",
-            params,
-        ).fetchone()[0]
-        return total, media
+        with (self._purge_schemas() if archive else nullcontext(("main",))) as schemas:
+            if archive and len(schemas) == 1:
+                return 0, 0
+            schema = schemas[-1]
+            total, media = self.conn.execute(
+                f"SELECT COUNT(*), COUNT(media_path) FROM {schema}.messages WHERE {where}",
+                params,
+            ).fetchone()
+            return total, media
+
+    @property
+    def archive_path(self) -> Path:
+        return self.path.parent / "archive" / self.path.name
+
+    @contextmanager
+    def _purge_schemas(self) -> Iterator[tuple[str, ...]]:
+        if not self.archive_path.is_file():
+            yield ("main",)
+            return
+        self.conn.execute("ATTACH DATABASE ? AS archive", (self.archive_path.as_uri() + "?mode=rw",))
+        try:
+            yield ("main", "archive")
+        finally:
+            self.conn.execute("DETACH DATABASE archive")
 
     def known_media_paths(self) -> set[str]:
         """All media_path values still referenced by any row, across every
@@ -389,24 +408,42 @@ class Storage:
         rows = self.conn.execute(
             "SELECT media_path FROM messages WHERE media_path IS NOT NULL"
         ).fetchall()
-        return {r["media_path"] for r in rows}
+        paths = {r["media_path"] for r in rows}
+        # The account databases in data/ share the media directory.
+        if self.archive_path.parent.is_dir():
+            databases = set(self.path.parent.glob("*.db"))
+            databases.update(self.archive_path.parent.glob("*.db"))
+            if self.archive_path.is_file():
+                databases.add(self.archive_path)
+            for database in sorted(databases - {self.path}):
+                with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as conn:
+                    paths.update(
+                        path for path, in conn.execute(
+                            "SELECT media_path FROM messages WHERE media_path IS NOT NULL"
+                        )
+                    )
+        return paths
 
     def purge(self, cutoff_ts: int | None, chat_id: int | None) -> list[str]:
         """Drop rows matching the scope, returning media paths to unlink."""
         where, params = self._purge_conditions(cutoff_ts, chat_id)
-        rows = self.conn.execute(
-            f"SELECT media_path FROM messages WHERE {where} AND media_path IS NOT NULL",
-            params,
-        ).fetchall()
-        paths = [r["media_path"] for r in rows]
-        self.conn.execute(
-            "DELETE FROM edits WHERE (chat_id, msg_id) IN "
-            f"(SELECT chat_id, msg_id FROM messages WHERE {where})",
-            params,
-        )
-        self.conn.execute(f"DELETE FROM messages WHERE {where}", params)
-        self.conn.commit()
-        return paths
+        paths: set[str] = set()
+        with self._purge_schemas() as schemas, self.conn:
+            for schema in schemas:
+                messages = f"{schema}.messages"
+                paths.update(
+                    path for path, in self.conn.execute(
+                        f"SELECT media_path FROM {messages} WHERE {where} AND media_path IS NOT NULL",
+                        params,
+                    )
+                )
+                self.conn.execute(
+                    f"DELETE FROM {schema}.edits WHERE (chat_id, msg_id) IN "
+                    f"(SELECT chat_id, msg_id FROM {messages} WHERE {where})",
+                    params,
+                )
+                self.conn.execute(f"DELETE FROM {messages} WHERE {where}", params)
+        return sorted(paths - self.known_media_paths())
 
     def stats(self, top_n: int = 10) -> dict:
         """Snapshot for /stats: counts, date range, and the busiest chats.
