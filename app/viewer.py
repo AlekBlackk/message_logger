@@ -96,6 +96,7 @@ main{max-width:920px;margin:0 auto;padding:0 16px 64px}
 .media{margin-top:8px;color:var(--muted)}
 .media img,.media video{max-width:100%;max-height:300px;border-radius:10px;display:block}
 .media a{color:var(--accent)}
+.link{color:var(--accent);text-decoration:none;word-break:break-all}.link:hover{text-decoration:underline}
 .edits{margin-top:8px;border-left:3px solid var(--edit);padding-left:10px;font-size:13px}
 .edits .old{color:var(--muted);text-decoration:line-through;white-space:pre-wrap;word-break:break-word}
 .edits .new{white-space:pre-wrap;word-break:break-word;margin-bottom:4px}
@@ -181,6 +182,26 @@ function mediaBlock(m) {
 const profileUrl = m => m.sender_username ? "https://t.me/" + m.sender_username : "tg://user?id=" + m.sender_id;
 const avatarColor = id => "hsl(" + (Math.abs(Number(id) || 0) * 47 % 360) + " 55% 50%)";
 
+const URL_RE = /(https?:\/\/[^\s<>"]+|(?:^|(?<=\s))(?:t\.me|www\.)[^\s<>"]+)/g;
+
+// Builds nodes instead of innerHTML so message text can never inject markup.
+function linkify(text) {
+  const out = [];
+  let last = 0;
+  for (const match of text.matchAll(URL_RE)) {
+    const url = match[0].replace(/[.,!?;:)\]]+$/, "");
+    if (match.index > last) out.push(document.createTextNode(text.slice(last, match.index)));
+    const a = el("a", "link", url);
+    a.href = /^https?:/.test(url) ? url : "https://" + url;
+    a.target = "_blank"; a.rel = "noopener noreferrer";
+    a.onclick = e => e.stopPropagation();
+    out.push(a);
+    last = match.index + url.length;
+  }
+  if (last < text.length) out.push(document.createTextNode(text.slice(last)));
+  return out;
+}
+
 function avatar(m) {
   const a = el(m.sender_id ? "a" : "div", "ava", (m.sender_name || "?").trim().charAt(0).toUpperCase() || "?");
   a.style.background = avatarColor(m.sender_id);
@@ -210,7 +231,8 @@ function card(m) {
   c.append(avatar(m), body);
   body.append(meta);
   if (m.text) {
-    const t = el("div", "text clamp", m.text);
+    const t = el("div", "text clamp");
+    t.append(...linkify(m.text));
     t.title = "Нажмите, чтобы развернуть";
     t.onclick = () => t.classList.toggle("clamp");
     body.append(t);
@@ -321,15 +343,29 @@ async function init() {
   addEventListener("scroll", () => { $("top").hidden = scrollY < 800; checkSentinel(); }, {passive: true});
   const header = document.querySelector("header");
   new ResizeObserver(() => document.documentElement.style.setProperty("--hh", header.offsetHeight + "px")).observe(header);
-  setInterval(() => { if (state.offset <= PAGE_SIZE && !state.q && scrollY < 200 && document.visibilityState === "visible") reloadAll(); }, 30000);
   reloadAll();
 }
-const PAGE_SIZE = 50;
 init();
 </script>
 </body>
 </html>
 """
+
+
+def parse_range(header: str | None, size: int) -> tuple[int, int] | None:
+    """Inclusive byte span for a single-range "bytes=a-b" header, or None to send the whole file."""
+    if not header or not header.startswith("bytes=") or "," in header or size == 0:
+        return None
+    first, _, last = header[6:].strip().partition("-")
+    try:
+        if first:
+            start = int(first)
+            end = min(int(last), size - 1) if last else size - 1
+        else:  # "bytes=-N" asks for the last N bytes
+            start, end = max(size - int(last), 0), size - 1
+    except ValueError:
+        return None
+    return (start, end) if start <= end else None
 
 
 def _like(text: str) -> str:
@@ -541,7 +577,15 @@ class ViewerHandler(BaseHTTPRequestHandler):
             self._send(404, b"not found", "text/plain")
             return
         mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
-        self._send(200, path.read_bytes(), mime)
+        data = path.read_bytes()
+        # Browsers only let the user seek a video when the server answers Range requests.
+        span = parse_range(self.headers.get("Range"), len(data))
+        if span is None:
+            self._send(200, data, mime, {"Accept-Ranges": "bytes"})
+            return
+        start, end = span
+        self._send(206, data[start:end + 1], mime,
+                   {"Accept-Ranges": "bytes", "Content-Range": f"bytes {start}-{end}/{len(data)}"})
 
     def _preview(self, query: dict) -> None:
         path = self._attachment(query)
