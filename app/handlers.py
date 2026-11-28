@@ -197,6 +197,7 @@ class MessageLogger:
             date=int(message.date.timestamp()),
             deleted=False,
             reply_to_msg_id=getattr(message, "reply_to_msg_id", None),
+            sender_username=self.sender_username(sender_id),
         )
         # Row first, download second: updates are dispatched concurrently, so a
         # message deleted while its media is still downloading would otherwise

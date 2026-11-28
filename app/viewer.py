@@ -176,14 +176,15 @@ function mediaBlock(m) {
   return box;
 }
 
-// Telegram has no public profile URL by numeric id; tg:// opens the profile in the desktop/mobile app.
-const profileUrl = id => "tg://user?id=" + id;
+// A t.me/<username> link always opens the profile. tg://user?id= only works when
+// the local Telegram app already knows that user; otherwise it just opens the app.
+const profileUrl = m => m.sender_username ? "https://t.me/" + m.sender_username : "tg://user?id=" + m.sender_id;
 const avatarColor = id => "hsl(" + (Math.abs(Number(id) || 0) * 47 % 360) + " 55% 50%)";
 
 function avatar(m) {
   const a = el(m.sender_id ? "a" : "div", "ava", (m.sender_name || "?").trim().charAt(0).toUpperCase() || "?");
   a.style.background = avatarColor(m.sender_id);
-  if (m.sender_id) { a.href = profileUrl(m.sender_id); a.title = "Открыть профиль в Telegram"; }
+  if (m.sender_id) { a.href = profileUrl(m); a.title = "Открыть профиль в Telegram"; }
   return a;
 }
 
@@ -192,8 +193,9 @@ function card(m) {
   const body = el("div", "body");
   const meta = el("div", "meta");
   const name = el(m.sender_id ? "a" : "span", "name", m.sender_name || "—");
-  if (m.sender_id) { name.href = profileUrl(m.sender_id); name.title = "Открыть профиль в Telegram"; }
+  if (m.sender_id) { name.href = profileUrl(m); name.title = "Открыть профиль в Telegram"; }
   meta.append(name);
+  if (m.sender_username) meta.append(el("span", "", "@" + m.sender_username));
   if (m.sender_id) {
     const uid = el("button", "uid", "ID " + m.sender_id);
     uid.title = "Скопировать ID";
@@ -505,7 +507,10 @@ class ViewerHandler(BaseHTTPRequestHandler):
                 preview_url = f"/preview?{query}"
         return {
             "chat_id": row["chat_id"], "msg_id": row["msg_id"], "chat_title": row["chat_title"],
-            "sender_id": row["sender_id"], "sender_name": row["sender_name"], "text": row["text"], "media_type": row["media_type"],
+            "sender_id": row["sender_id"], "sender_name": row["sender_name"],
+            # The bot adds this column on start; an older database may not have it yet.
+            "sender_username": row["sender_username"] if "sender_username" in row.keys() else None,
+            "text": row["text"], "media_type": row["media_type"],
             "media_url": media_url, "media_mime": media_mime, "preview_url": preview_url,
             "date": row["date"],
             "deleted": bool(row["deleted"]), "edits": [dict(e) for e in edits],

@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS messages (
     deleted         INTEGER NOT NULL DEFAULT 0,
     media_size      INTEGER,
     reply_to_msg_id INTEGER,
+    sender_username TEXT,
     PRIMARY KEY (chat_id, msg_id)
 );
 CREATE INDEX IF NOT EXISTS idx_msg_id ON messages(msg_id);
@@ -51,7 +52,7 @@ CREATE TABLE IF NOT EXISTS report_messages (
 
 _COLUMNS = (
     "chat_id, msg_id, is_channel, chat_title, sender_id, sender_name, "
-    "text, media_path, media_type, date, deleted, media_size, reply_to_msg_id"
+    "text, media_path, media_type, date, deleted, media_size, reply_to_msg_id, sender_username"
 )
 
 
@@ -70,6 +71,7 @@ class StoredMessage:
     deleted: bool = False
     media_size: int | None = None
     reply_to_msg_id: int | None = None
+    sender_username: str | None = None
 
 
 class Storage:
@@ -95,6 +97,8 @@ class Storage:
             self.conn.execute("ALTER TABLE messages ADD COLUMN media_size INTEGER")
         if "reply_to_msg_id" not in cols:
             self.conn.execute("ALTER TABLE messages ADD COLUMN reply_to_msg_id INTEGER")
+        if "sender_username" not in cols:
+            self.conn.execute("ALTER TABLE messages ADD COLUMN sender_username TEXT")
         report_cols = {
             row["name"] for row in self.conn.execute("PRAGMA table_info(report_messages)")
         }
@@ -114,6 +118,7 @@ class Storage:
             chat_title      = excluded.chat_title,
             sender_id       = excluded.sender_id,
             sender_name     = excluded.sender_name,
+            sender_username = excluded.sender_username,
             text            = excluded.text,
             media_type      = excluded.media_type,
             date            = excluded.date,
@@ -125,7 +130,7 @@ class Storage:
         suffix = self._UPSERT_SUFFIX if overwrite else "ON CONFLICT DO NOTHING"
         self.conn.execute(
             f"INSERT INTO messages ({_COLUMNS}) "
-            f"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) {suffix}",
+            f"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) {suffix}",
             (
                 msg.chat_id,
                 msg.msg_id,
@@ -140,6 +145,7 @@ class Storage:
                 int(msg.deleted),
                 msg.media_size,
                 msg.reply_to_msg_id,
+                msg.sender_username,
             ),
         )
         self.conn.commit()
@@ -498,4 +504,5 @@ class Storage:
             deleted=bool(row["deleted"]),
             media_size=row["media_size"],
             reply_to_msg_id=row["reply_to_msg_id"],
+            sender_username=row["sender_username"],
         )
