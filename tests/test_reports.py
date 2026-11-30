@@ -133,8 +133,7 @@ def test_format_membership_without_actor_omits_line():
 
 def test_format_deleted_includes_reply_preview():
     out = format_deleted(make_msg(), reply_preview="Bob: original text")
-    assert "В ответ на" in out
-    assert "Bob: original text" in out
+    assert "<b>В ответ на:</b>\n<blockquote>Bob: original text</blockquote>" in out
 
 
 def test_format_deleted_omits_reply_line_when_none():
@@ -150,8 +149,7 @@ def test_format_deleted_escapes_reply_preview():
 
 def test_format_edited_includes_reply_preview():
     out = format_edited(make_msg(), "before", "after", reply_preview="Bob: original")
-    assert "В ответ на" in out
-    assert "Bob: original" in out
+    assert "<b>В ответ на:</b>\n<blockquote>Bob: original</blockquote>" in out
 
 
 def test_format_stats_contains_counts():

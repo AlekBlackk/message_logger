@@ -78,7 +78,8 @@ def _body(
 def _reply_line(reply_preview: str | None) -> list[str]:
     if reply_preview is None:
         return []
-    return [f"<b>В ответ на:</b> {html.escape(truncate(reply_preview, 150))}"]
+    quote = html.escape(truncate(reply_preview, 150))
+    return ["<b>В ответ на:</b>", f"<blockquote>{quote}</blockquote>"]
 
 
 def format_deleted(
