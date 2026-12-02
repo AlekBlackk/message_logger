@@ -108,6 +108,7 @@ select { max-width: 200px }
 #manage { color: var(--accent) }
 #selection[hidden], .pick { display: none }
 body.selecting .pick { display: block; align-self: flex-start; margin: 8px 0; width: 20px; height: 20px; accent-color: var(--selected) }
+body.selecting .card { cursor: pointer }
 .card:has(.pick:checked) { border-color: var(--accent) }
 #selection button { color: var(--del) }
 button:disabled { opacity: .55; cursor: default }
@@ -298,6 +299,10 @@ function card(m) {
     $("remove-picked").disabled = !picked.size;
   };
   c.append(pick);
+  c.onclick = event => {
+    if ($("selection").hidden || event.target.closest("a, button, input, video, audio")) return;
+    if (!window.getSelection()?.toString()) pick.click();
+  };
   const body = el("div", "body");
   const meta = el("div", "meta");
   const name = el(m.sender_id ? "a" : "span", "name", m.sender_name || "—");
@@ -331,7 +336,9 @@ function card(m) {
       more.setAttribute("aria-expanded", String(!collapsed));
     };
     more.onclick = toggleText;
-    t.onclick = () => { if (!more.hidden && !window.getSelection()?.toString()) toggleText(); };
+    t.onclick = () => {
+      if ($("selection").hidden && !more.hidden && !window.getSelection()?.toString()) toggleText();
+    };
     body.append(t, more);
     textObserver.observe(t);
   }
