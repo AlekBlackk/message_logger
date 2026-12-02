@@ -334,7 +334,16 @@ class MessageLogger:
             if isinstance(msg_id, int):
                 self.storage.add_report_message(msg_id, int(time.time()))
 
-    async def _send_file(self, target: int, path: str, **kwargs):
+    async def _send_file(self, target: int, path: str, *, media_type: str | None = None, **kwargs):
+        suffix = Path(path).suffix.lower()
+        if (media_type or "").strip().lower() in ("гиф", "gif", "animation") or suffix == ".gif":
+            # Telegram adds animations uploaded by a user to that user's saved GIFs.
+            if self.report_bot is not None:
+                kwargs["attributes"] = [DocumentAttributeAnimated()]
+            elif suffix == ".mp4":
+                kwargs["nosound_video"] = True
+            else:
+                kwargs.update(force_document=True, mime_type="application/octet-stream")
         if self.report_bot is not None:
             return await self.report_bot.send_file(path, **kwargs)
         sent = await self.client.send_file(target, path, **kwargs)
@@ -360,6 +369,7 @@ class MessageLogger:
         caption = reports.format_reply_media_caption(media_type, author)
         send_kw: dict = {
             "supports_streaming": True,
+            "media_type": media_type,
         }
         if caption is not None:
             send_kw["caption"] = caption
@@ -370,8 +380,6 @@ class MessageLogger:
         type_lower = (media_type or "").strip().lower()
         if type_lower in ("видеосообщение", "video_note", "кружочек"):
             send_kw["video_note"] = True
-        elif type_lower in ("гиф", "gif", "animation"):
-            send_kw["attributes"] = [DocumentAttributeAnimated()]
         elif type_lower in ("голосовое", "голос", "voice"):
             send_kw["voice_note"] = True
 
@@ -435,8 +443,7 @@ class MessageLogger:
                         "parse_mode": "html",
                         "supports_streaming": True,
                     }
-                    if media_type and media_type.lower() in ("гиф", "gif"):
-                        send_kw["attributes"] = [DocumentAttributeAnimated()]
+                    send_kw["media_type"] = media_type
                     try:
                         sent_msg = await self._send_file(
                             self.log_target_id,

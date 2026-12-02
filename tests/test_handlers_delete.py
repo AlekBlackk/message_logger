@@ -655,9 +655,7 @@ async def test_deletion_inflight_download_error(tmp_path):
     db.close()
 
 
-async def test_deletion_gif_includes_animated_attribute(tmp_path):
-    from telethon.tl.types import DocumentAttributeAnimated
-
+async def test_deletion_gif_is_sent_as_silent_video(tmp_path):
     media = tmp_path / "anim.mp4"
     media.write_bytes(b"x")
     logger, client, db = make_logger(tmp_path)
@@ -680,9 +678,8 @@ async def test_deletion_gif_includes_animated_attribute(tmp_path):
     await logger.on_message_deleted(delete_event([15], chat_id=-1001))
     assert len(client.files) == 1
     _target, _file, kw = client.files[0]
-    attrs = kw.get("attributes")
-    assert attrs is not None
-    assert any(isinstance(a, DocumentAttributeAnimated) for a in attrs)
+    assert "attributes" not in kw
+    assert kw["nosound_video"] is True
     db.close()
 
 

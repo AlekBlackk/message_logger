@@ -404,9 +404,7 @@ async def test_send_report_with_media(tmp_path):
     db.close()
 
 
-async def test_send_report_gif_passes_animated_attribute(tmp_path):
-    from telethon.tl.types import DocumentAttributeAnimated
-
+async def test_send_report_gif_is_sent_as_silent_video(tmp_path):
     path = tmp_path / "anim.mp4"
     path.write_bytes(b"x")
     logger, client, db = make_logger(tmp_path)
@@ -416,9 +414,21 @@ async def test_send_report_gif_passes_animated_attribute(tmp_path):
     assert target == 777
     assert sent_file == str(path)
     assert kw["caption"] == "gif caption"
-    attrs = kw.get("attributes")
-    assert attrs is not None
-    assert any(isinstance(a, DocumentAttributeAnimated) for a in attrs)
+    assert "attributes" not in kw
+    assert kw["nosound_video"] is True
+    db.close()
+
+
+async def test_reply_gif_file_without_type_is_sent_as_document(tmp_path):
+    path = tmp_path / "animation.gif"
+    path.write_bytes(b"GIF89a")
+    logger, client, db = make_logger(tmp_path)
+    await logger.send_report("reply", reply_media_path=str(path))
+    [(_target, sent_file, kw)] = client.files
+    assert sent_file == str(path)
+    assert kw["force_document"] is True
+    assert kw["mime_type"] == "application/octet-stream"
+    assert "attributes" not in kw
     db.close()
 
 
@@ -467,17 +477,14 @@ async def test_media_label_priority():
 
 
 async def test_send_report_gif_case_insensitive(tmp_path):
-    from telethon.tl.types import DocumentAttributeAnimated
-
     path = tmp_path / "anim.mp4"
     path.write_bytes(b"x")
     logger, client, db = make_logger(tmp_path)
     await logger.send_report("gif caption", media_path=str(path), media_type="GIF")
     assert len(client.files) == 1
     _target, _sent_file, kw = client.files[0]
-    attrs = kw.get("attributes")
-    assert attrs is not None
-    assert any(isinstance(a, DocumentAttributeAnimated) for a in attrs)
+    assert "attributes" not in kw
+    assert kw["nosound_video"] is True
     db.close()
 
 
