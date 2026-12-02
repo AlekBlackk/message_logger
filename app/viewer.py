@@ -1,6 +1,6 @@
 """Web viewer for the message log databases.
 
-Read-only: opens every database with mode=ro, so it can run next to the bot.
+Browsing uses read-only connections. Confirmed deletions write to the selected database.
 Binds to localhost by default — reach it through an SSH tunnel, or set
 --host 0.0.0.0 together with VIEWER_TOKEN.
 
@@ -11,10 +11,12 @@ Binds to localhost by default — reach it through an SSH tunnel, or set
 from __future__ import annotations
 
 import argparse
+import hashlib
 import hmac
 import json
 import mimetypes
 import os
+import re
 import sqlite3
 import subprocess
 from contextlib import closing
@@ -100,7 +102,15 @@ select { max-width: 200px }
 .dates { display: flex; gap: 6px; align-items: center; color: var(--muted) }
 .dates input { width: 142px; min-width: 0 }
 #count { margin-left: auto; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums }
+#result { color: var(--muted); font-size: 13px }
+#result:empty { display: none }
 #reset { color: var(--accent); background: transparent; border: 0 }
+#manage { color: var(--accent) }
+#selection[hidden], .pick { display: none }
+body.selecting .pick { display: block; align-self: flex-start; margin: 8px 0; width: 20px; height: 20px; accent-color: var(--selected) }
+.card:has(.pick:checked) { border-color: var(--accent) }
+#selection button { color: var(--del) }
+button:disabled { opacity: .55; cursor: default }
 main { width: calc(100% - 36px); padding-bottom: 64px }
 .day { position: sticky; top: var(--hh); z-index: 5; display: flex; justify-content: center; padding: 14px 0 10px; pointer-events: none }
 .day span { background: var(--field); color: var(--muted); border: 1px solid var(--line); border-radius: 20px; padding: 3px 13px; font-size: 13px; font-weight: 600 }
@@ -156,7 +166,7 @@ a.name:hover, .link:hover { text-decoration: underline }
 <div class="bar">
   <select id="db" title="Аккаунт"></select>
   <input id="q" type="search" aria-label="Поиск по тексту, автору или чату" placeholder="Поиск по тексту, автору, чату" autocomplete="off">
-  <div class="seg" role="group" aria-label="Тип события"><button id="k-deleted" class="on" aria-pressed="true">Удалённые</button><button id="k-edited" aria-pressed="false">Изменённые</button></div>
+  <div class="seg" role="group" aria-label="Тип события"><button id="k-all" class="on" aria-pressed="true">Все</button><button id="k-deleted" aria-pressed="false">Удалённые</button><button id="k-edited" aria-pressed="false">Изменённые</button></div>
   <button id="filter-toggle" aria-expanded="false" aria-controls="facets period">Фильтры</button>
   <button id="refresh" title="Обновить" aria-label="Обновить журнал">↻</button>
 </div>
@@ -172,13 +182,21 @@ a.name:hover, .link:hover { text-decoration: underline }
   <div class="dates"><input id="from" type="date" title="С"> — <input id="to" type="date" title="По"></div>
   <button id="reset">Сбросить</button>
   <span id="count" role="status"></span>
+  <span id="result" role="status"></span>
+  <button id="manage" disabled aria-pressed="false">Выбрать</button>
+</div>
+<div class="bar" id="selection" hidden>
+  <button id="remove-picked" disabled>Удалить выбранные</button>
+  <button id="remove-all">Удалить все найденные</button>
 </div>
 </header>
 <main><div id="list"></div><div id="sentinel" class="end"></div></main>
 <button id="top" hidden>↑ Вверх</button>
 <script>
 const $ = id => document.getElementById(id);
-const state = {db: "", chat: "", sender: "", media: "", kind: "deleted", q: "", from: "", to: "", offset: 0, loading: false, done: false, gen: 0};
+const state = {db: "", chat: "", sender: "", media: "", kind: "all", q: "", from: "", to: "", offset: 0, loading: false, done: false, gen: 0};
+const picked = new Map();
+let deleting = false;
 const fmtTime = ts => new Date(ts * 1000).toLocaleTimeString("ru-RU", {hour: "2-digit", minute: "2-digit", second: "2-digit"});
 const fmtDay = ts => new Date(ts * 1000).toLocaleDateString("ru-RU", {weekday: "long", day: "numeric", month: "long", year: "numeric"});
 const dayKey = ts => new Date(ts * 1000).toDateString();
@@ -269,6 +287,17 @@ const textObserver = new ResizeObserver(entries => {
 
 function card(m) {
   const c = el("div", "card");
+  const pick = el("input", "pick");
+  pick.type = "checkbox";
+  pick.setAttribute("aria-label", "Выбрать сообщение " + m.msg_id + " из чата " + (m.chat_title || m.chat_id));
+  pick.onchange = () => {
+    const key = m.chat_id + ":" + m.msg_id;
+    if (pick.checked) picked.set(key, [m.chat_id, m.msg_id]);
+    else picked.delete(key);
+    $("remove-picked").textContent = picked.size ? "Удалить выбранные (" + picked.size + ")" : "Удалить выбранные";
+    $("remove-picked").disabled = !picked.size;
+  };
+  c.append(pick);
   const body = el("div", "body");
   const meta = el("div", "meta");
   const name = el(m.sender_id ? "a" : "span", "name", m.sender_name || "—");
@@ -321,7 +350,7 @@ async function loadMore() {
   state.loading = true;
   const gen = state.gen;
   const data = await api("/api/messages", {...filters(), offset: state.offset});
-  if (gen !== state.gen) { state.loading = false; return; }
+  if (gen !== state.gen) return;
   const list = $("list");
   let lastDay = list.dataset.lastDay || "";
   for (const m of data.items) {
@@ -331,7 +360,10 @@ async function loadMore() {
   }
   list.dataset.lastDay = lastDay;
   state.offset += data.items.length;
-  if (data.total !== undefined) $("count").textContent = "Найдено: " + data.total;
+  if (data.total !== undefined) {
+    $("count").textContent = "Найдено: " + data.total;
+    $("manage").disabled = !data.total;
+  }
   state.done = !data.has_more;
   $("sentinel").textContent = !state.offset ? "Ничего не найдено" : state.done ? "Это всё" : "";
   state.loading = false;
@@ -339,6 +371,9 @@ async function loadMore() {
 }
 
 function resetList() {
+  $("result").textContent = "";
+  selectionMode(false);
+  $("manage").disabled = true;
   state.gen++; state.offset = 0; state.done = false; state.loading = false;
   textObserver.disconnect();
   $("list").replaceChildren(); $("list").dataset.lastDay = "";
@@ -346,7 +381,53 @@ function resetList() {
   $("filter-toggle").textContent = active ? "Фильтры · " + active : "Фильтры";
   $("sentinel").textContent = "";
   window.scrollTo(0, 0);
-  loadMore();
+  return loadMore();
+}
+
+function selectionMode(on) {
+  document.body.classList.toggle("selecting", on);
+  $("selection").hidden = !on;
+  $("manage").textContent = on ? "Отмена" : "Выбрать";
+  $("manage").setAttribute("aria-pressed", String(on));
+  picked.clear();
+  for (const box of document.querySelectorAll(".pick:checked")) box.checked = false;
+  $("remove-picked").disabled = true;
+  $("remove-picked").textContent = "Удалить выбранные";
+}
+
+async function deletionRequest(action, payload) {
+  const r = await fetch("/api/delete/" + action, {
+    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload)
+  });
+  if (r.status === 401) { location.reload(); throw new Error("Требуется вход"); }
+  const result = await r.json();
+  if (!r.ok) throw new Error(result.error || "Не удалось удалить записи.");
+  return result;
+}
+
+async function removeMessages(mode) {
+  if (deleting || $("selection").hidden) return;
+  deleting = true;
+  const gen = state.gen;
+  const payload = {filters: filters(), mode};
+  if (mode === "selected") payload.keys = [...picked.values()];
+  try {
+    const preview = await deletionRequest("preview", payload);
+    if (state.gen !== gen || $("selection").hidden ||
+        (mode === "selected" && JSON.stringify(payload.keys) !== JSON.stringify([...picked.values()]))) return;
+    if (!preview.count) { await reloadAll(); return; }
+    const db = $("db").selectedOptions[0].textContent;
+    const scope = mode === "selected" ? "выбранные записи" : "все найденные записи";
+    if (!confirm("Удалить " + scope + " из журнала «" + db + "»?\nКоличество: " + preview.count +
+        ". История правок тоже будет удалена. Переписка в Telegram сохранится.")) return;
+    const result = await deletionRequest("confirm", {...payload, fingerprint: preview.fingerprint});
+    await reloadAll();
+    $("result").textContent = "Удалено из журнала: " + result.count;
+  } catch (error) {
+    alert(error.message);
+  } finally {
+    deleting = false;
+  }
 }
 
 function checkSentinel() {
@@ -354,13 +435,20 @@ function checkSentinel() {
 }
 
 function fill(sel, first, items, current) {
+  const previousLabel = sel.selectedOptions[0]?.textContent;
   sel.replaceChildren(new Option(first, ""));
   for (const [value, label] of items) sel.append(new Option(label, value));
-  sel.value = items.some(i => String(i[0]) === String(current)) ? current : "";
+  // Keep the scope after deleting its last match until the user resets the filter.
+  if (current && !items.some(([value]) => String(value) === current)) {
+    const label = (previousLabel || current).replace(/ \(\d+\)$/, "");
+    sel.append(new Option(label + " (0)", current));
+  }
+  sel.value = current;
 }
 
-async function loadFacets() {
+async function loadFacets(gen) {
   const f = await api("/api/facets", {db: state.db, kind: state.kind, ...range()});
+  if (gen !== state.gen) return;
   fill($("chat"), "Все чаты", f.chats.map(c => [c.chat_id, c.title + " (" + c.count + ")"]), state.chat);
   fill($("sender"), "Все отправители", f.senders.map(s => [s.name, s.name + " (" + s.count + ")"]), state.sender);
   const media = [["none", "Только текст (" + f.text_only + ")"], ...f.media.map(m => [m.type, m.type + " (" + m.count + ")"])];
@@ -368,7 +456,14 @@ async function loadFacets() {
   state.chat = $("chat").value; state.sender = $("sender").value; state.media = $("media").value;
 }
 
-async function reloadAll() { await loadFacets(); resetList(); }
+async function reloadAll() {
+  const gen = ++state.gen;
+  selectionMode(false);
+  $("manage").disabled = true;
+  state.loading = true;
+  await loadFacets(gen);
+  if (gen === state.gen) await resetList();
+}
 
 function setChip(value) {
   for (const b of $("chips").children) {
@@ -392,6 +487,9 @@ function applyChip(value) {
 }
 
 async function init() {
+  $("manage").onclick = () => selectionMode($("selection").hidden);
+  $("remove-picked").onclick = () => removeMessages("selected");
+  $("remove-all").onclick = () => removeMessages("matching");
   setChip("all");
   $("filter-toggle").onclick = e => {
     const button = e.currentTarget;
@@ -404,11 +502,16 @@ async function init() {
   $("db").onchange = e => { state.db = e.target.value; state.chat = state.sender = state.media = ""; reloadAll(); };
   for (const key of ["chat", "sender", "media"]) $(key).onchange = e => { state[key] = e.target.value; resetList(); };
   let t;
-  $("q").oninput = e => { clearTimeout(t); t = setTimeout(() => { state.q = e.target.value.trim(); resetList(); }, 250); };
-  for (const k of ["deleted", "edited"]) {
+  $("q").oninput = e => {
+    clearTimeout(t);
+    selectionMode(false);
+    $("manage").disabled = true;
+    t = setTimeout(() => { state.q = e.target.value.trim(); resetList(); }, 250);
+  };
+  for (const k of ["all", "deleted", "edited"]) {
     $("k-" + k).onclick = () => {
       state.kind = k; state.chat = state.sender = state.media = "";
-      for (const kind of ["deleted", "edited"]) {
+      for (const kind of ["all", "deleted", "edited"]) {
         $("k-" + kind).classList.toggle("on", k === kind);
         $("k-" + kind).setAttribute("aria-pressed", String(k === kind));
       }
@@ -468,10 +571,9 @@ def _scope(query: dict, *, with_filters: bool) -> tuple[str, list]:
     Facets (the dropdown contents) use the kind and date range only, so the
     dropdowns stay stable while the user narrows the list with them.
     """
-    if query.get("kind", ["deleted"])[0] == "edited":
-        where = ["EXISTS (SELECT 1 FROM edits e WHERE e.chat_id = m.chat_id AND e.msg_id = m.msg_id)"]
-    else:
-        where = ["m.deleted = 1"]
+    edited = "EXISTS (SELECT 1 FROM edits e WHERE e.chat_id = m.chat_id AND e.msg_id = m.msg_id)"
+    conditions = {"deleted": "m.deleted = 1", "edited": edited, "all": f"(m.deleted = 1 OR {edited})"}
+    where = [conditions.get(query.get("kind", ["deleted"])[0], conditions["deleted"])]
     params: list = []
 
     date_from, date_to = _int_param(query, "from"), _int_param(query, "to")
@@ -505,6 +607,62 @@ def _scope(query: dict, *, with_filters: bool) -> tuple[str, list]:
     return " AND ".join(where), params
 
 
+class SelectionChanged(Exception):
+    pass
+
+
+def _delete_scope(payload: dict) -> tuple[str, dict, list | None]:
+    filters = payload.get("filters")
+    if not isinstance(filters, dict) or not isinstance(filters.get("db"), str):
+        raise ValueError("Не выбрана база журнала.")
+    if filters.get("kind") not in ("all", "edited", "deleted"):
+        raise ValueError("Не выбран тип события.")
+    if not {"chat", "sender", "media", "q"} <= filters.keys():
+        raise ValueError("Неполный набор фильтров.")
+    for key, value in filters.items():
+        if key in ("chat", "from", "to") and value != "":
+            if type(value) not in (str, int) or not re.fullmatch(r"-?[0-9]+", str(value)):
+                raise ValueError("Некорректный числовой фильтр.")
+            if not -(2**63) <= int(value) < 2**63:
+                raise ValueError("Числовой фильтр вне диапазона.")
+        elif key not in ("db", "kind", "chat", "sender", "media", "q") or not isinstance(value, str):
+            raise ValueError("Некорректный фильтр.")
+    query = {key: [str(value)] for key, value in filters.items()}
+    if payload.get("mode") == "matching" and "keys" not in payload:
+        return filters["db"], query, None
+    keys = payload.get("keys")
+    if payload.get("mode") != "selected" or not isinstance(keys, list) or not keys:
+        raise ValueError("Выберите сообщения для удаления.")
+    for pair in keys:
+        if not isinstance(pair, list) or len(pair) != 2 or not all(type(n) is int and -(2**63) <= n < 2**63 for n in pair):
+            raise ValueError("Некорректный идентификатор сообщения.")
+    return filters["db"], query, keys
+
+
+def _delete_messages(conn: sqlite3.Connection, query: dict, keys: list | None, fingerprint: str | None) -> dict:
+    where, params = _scope(query, with_filters=True)
+    with conn:
+        # Freeze the candidate keys before deleting edits, which are themselves a filter.
+        conn.execute("BEGIN" if fingerprint is None else "BEGIN IMMEDIATE")
+        if keys is not None:
+            conn.execute("CREATE TEMP TABLE picked(chat_id INTEGER, msg_id INTEGER, PRIMARY KEY(chat_id,msg_id)) WITHOUT ROWID")
+            conn.executemany("INSERT OR IGNORE INTO picked VALUES (?,?)", keys)
+            where += " AND (m.chat_id,m.msg_id) IN (SELECT chat_id,msg_id FROM picked)"
+        conn.execute(f"CREATE TEMP TABLE targets AS SELECT m.chat_id,m.msg_id FROM messages m WHERE {where}", params)
+        digest = hashlib.sha256()
+        count = 0
+        for chat, msg in conn.execute("SELECT chat_id,msg_id FROM targets ORDER BY chat_id,msg_id"):
+            digest.update(f"{chat}:{msg};".encode("ascii"))
+            count += 1
+        signature = digest.hexdigest()
+        if fingerprint is not None:
+            if fingerprint != signature:
+                raise SelectionChanged
+            for table in ("edits", "messages"):
+                conn.execute(f"DELETE FROM {table} WHERE (chat_id,msg_id) IN (SELECT chat_id,msg_id FROM targets)")
+    return {"count": count, "fingerprint": signature}
+
+
 class ViewerHandler(BaseHTTPRequestHandler):
     databases: dict[str, Path] = {}
     labels: dict[str, str] = {}
@@ -513,11 +671,12 @@ class ViewerHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):  # keep the console quiet
         pass
 
-    def _connect(self, name: str) -> sqlite3.Connection | None:
+    def _connect(self, name: str, *, writable: bool = False) -> sqlite3.Connection | None:
         path = self.databases.get(name)
         if path is None:
             return None
-        conn = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+        mode = "rw" if writable else "ro"
+        conn = sqlite3.connect(path.resolve().as_uri() + "?mode=" + mode, uri=True)
         conn.row_factory = sqlite3.Row
         return conn
 
@@ -526,6 +685,9 @@ class ViewerHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        if urlparse(self.path).path == "/media":
+            self.send_header("Content-Security-Policy", "sandbox")
         for key, value in (extra or {}).items():
             self.send_header(key, value)
         self.end_headers()
@@ -545,6 +707,52 @@ class ViewerHandler(BaseHTTPRequestHandler):
         if hmac.compare_digest(supplied, self.token):
             return True, {"Set-Cookie": f"viewer_token={self.token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000"}
         return False, None
+
+    def do_POST(self) -> None:
+        action = self.path
+        if action not in ("/api/delete/preview", "/api/delete/confirm"):
+            self._json({"error": "Неизвестный запрос."}, 404)
+            return
+        if not self._authorized({})[0]:
+            self._json({"error": "Требуется вход."}, 401)
+            return
+        host = self.headers.get("Host", "")
+        origin = self.headers.get("Origin")
+        if ((origin and origin not in (f"http://{host}", f"https://{host}"))
+                or self.headers.get("Sec-Fetch-Site") == "cross-site"
+                or (not self.token and host.split(":")[0].lower() not in ("localhost", "127.0.0.1"))):
+            self._json({"error": "Откройте панель в своём браузере."}, 403)
+            return
+        if self.headers.get_content_type() != "application/json":
+            self._json({"error": "Ожидается JSON."}, 415)
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 8 * 1024 * 1024:
+                raise ValueError("Некорректный размер запроса.")
+            payload = json.loads(self.rfile.read(length))
+            if not isinstance(payload, dict):
+                raise ValueError("Некорректный запрос.")
+            db, query, keys = _delete_scope(payload)
+            confirm = action.endswith("/confirm")
+            fingerprint = payload.get("fingerprint") if confirm else None
+            if confirm and (not isinstance(fingerprint, str) or len(fingerprint) != 64):
+                raise ValueError("Сначала подтвердите набор записей.")
+            conn = self._connect(db, writable=confirm)
+            if conn is None:
+                raise ValueError("Неизвестная база журнала.")
+            with closing(conn):
+                result = _delete_messages(conn, query, keys, fingerprint)
+        except ValueError:
+            self._json({"error": "Не удалось проверить параметры удаления."}, 400)
+            return
+        except SelectionChanged:
+            self._json({"error": "Список изменился. Проверьте количество и подтвердите удаление ещё раз."}, 409)
+            return
+        except sqlite3.Error:
+            self._json({"error": "База недоступна для операции. Проверьте права доступа и повторите попытку."}, 503)
+            return
+        self._json(result)
 
     def do_GET(self) -> None:
         url = urlparse(self.path)
