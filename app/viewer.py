@@ -58,70 +58,120 @@ PAGE = r"""<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Удалённые сообщения</title>
+<title>Журнал сообщений</title>
 <style>
-:root{--bg:#f3f4f8;--card:#fff;--text:#14171c;--muted:#6b7280;--line:#e4e7ee;--accent:#3b6cf6;--accent-soft:#3b6cf61a;--del:#e0453a;--edit:#d98a06;--hh:0px;--shadow:0 1px 2px #0000000d,0 4px 14px #0000000a}
-@media (prefers-color-scheme:dark){:root{--bg:#0b0e13;--card:#151a22;--text:#e7eaf0;--muted:#8a93a3;--line:#232a35;--accent:#6f9bff;--accent-soft:#6f9bff22;--del:#ff6b61;--edit:#f5b93a;--shadow:0 1px 2px #0006,0 6px 20px #0003}}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 "Segoe UI Variable","Segoe UI",system-ui,-apple-system,sans-serif}
-header{position:sticky;top:0;z-index:10;background:color-mix(in srgb,var(--bg) 82%,transparent);backdrop-filter:blur(14px);border-bottom:1px solid var(--line);padding:12px 16px}
-.bar{max-width:920px;margin:0 auto;display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center}
-.bar+.bar{margin-top:8px}
-input,select,button{font:inherit;color:var(--text);background:var(--card);border:1px solid var(--line);border-radius:10px;padding:7px 10px;transition:border-color .15s,background .15s}
-input:focus,select:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
-button{cursor:pointer}button:hover{border-color:var(--accent)}
-#q{flex:1 1 220px;min-width:0}
-select{max-width:210px}
-.seg{display:flex;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:2px}.seg button{border:0;border-radius:8px;background:none;padding:5px 12px}
-.on{background:var(--accent)!important;border-color:var(--accent)!important;color:#fff!important}
-.chips{display:flex;gap:4px}.chips button{padding:4px 11px;border-radius:99px;font-size:13px}
-.dates{display:flex;gap:4px;align-items:center;color:var(--muted)}
-.dates input{padding:5px 7px;width:140px}
-#count{margin-left:auto;color:var(--muted);font-size:13px}
-#reset{color:var(--accent);background:none;border:0;padding:4px}
-main{max-width:920px;margin:0 auto;padding:0 16px 64px}
-.day{position:sticky;top:var(--hh);z-index:5;display:flex;justify-content:center;padding:12px 0 8px;pointer-events:none}
-.day span{background:var(--card);border:1px solid var(--line);box-shadow:var(--shadow);border-radius:99px;padding:3px 12px;color:var(--muted);font-size:12px;font-weight:600}
-.card{display:flex;gap:12px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px;margin-bottom:8px;box-shadow:var(--shadow)}
-.ava{flex:none;width:38px;height:38px;border-radius:50%;display:grid;place-items:center;color:#fff;font-weight:700;font-size:15px;text-decoration:none}
-.body{flex:1;min-width:0}
-.meta{display:flex;flex-wrap:wrap;gap:2px 8px;align-items:center;font-size:12px;color:var(--muted)}
-.name{color:var(--text);font-weight:650;font-size:14px;text-decoration:none}a.name:hover{color:var(--accent)}
-.uid{font:11px ui-monospace,Consolas,monospace;background:var(--accent-soft);color:var(--accent);border:0;border-radius:6px;padding:1px 6px}
-.uid:hover{filter:brightness(1.2)}
-.badge{font-size:10px;font-weight:700;border-radius:99px;padding:1px 8px;text-transform:uppercase;letter-spacing:.03em}
-.badge.del{color:var(--del);background:color-mix(in srgb,var(--del) 14%,transparent)}.badge.edit{color:var(--edit);background:color-mix(in srgb,var(--edit) 14%,transparent)}
-.text{white-space:pre-wrap;word-break:break-word;margin-top:4px;cursor:pointer}
-.text.clamp{display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
-.media{margin-top:8px;color:var(--muted)}
-.media img,.media video{max-width:100%;max-height:300px;border-radius:10px;display:block}
-.media a{color:var(--accent)}
-.link{color:var(--accent);text-decoration:none;word-break:break-all}.link:hover{text-decoration:underline}
-.edits{margin-top:8px;border-left:3px solid var(--edit);padding-left:10px;font-size:13px}
-.edits .old{color:var(--muted);text-decoration:line-through;white-space:pre-wrap;word-break:break-word}
-.edits .new{white-space:pre-wrap;word-break:break-word;margin-bottom:4px}
-.end{text-align:center;color:var(--muted);padding:24px 0}
-#top{position:fixed;right:18px;bottom:18px;z-index:20;border-radius:99px;padding:9px 16px;box-shadow:var(--shadow)}
+:root {
+  color-scheme: light;
+  --bg: #edf2f5; --card: #fff; --field: #f3f6f8; --line: #d7e1e8;
+  --text: #192e3d; --muted: #536978; --accent: #12699b; --selected: #176f9f;
+  --soft: #e2eff7; --del: #993e45; --del-bg: #f9e9eb; --edit: #75551b; --edit-bg: #f6efdb;
+  --width: 1024px; --hh: 0px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --bg: #111d28; --card: #1b2b39; --field: #223544; --line: #344755;
+    --text: #eef4f8; --muted: #acbdca; --accent: #83caff; --selected: #27638b;
+    --soft: #293f51; --del: #ffb6b9; --del-bg: #44313c; --edit: #f0cb8c; --edit-bg: #403c31;
+  }
+}
+* { box-sizing: border-box }
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 "Segoe UI", system-ui, sans-serif }
+header { position: sticky; top: 0; z-index: 10; background: var(--card); border-bottom: 1px solid var(--line); padding: 14px 18px }
+.bar, main { max-width: var(--width); margin: 0 auto }
+.bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px }
+.bar + .bar { margin-top: 9px }
+input, select, button { font: inherit; font-size: 14px; color: var(--text); background: var(--field); border: 1px solid var(--line); border-radius: 9px; padding: 7px 10px }
+button { cursor: pointer }
+button:hover, select:hover { border-color: var(--accent) }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+::placeholder { color: var(--muted); opacity: 1 }
+#q { flex: 1 1 200px; min-width: 0 }
+select { max-width: 200px }
+.seg, .chips { display: inline-flex; align-items: center; gap: 3px }
+.seg { padding: 3px; border-radius: 10px; background: var(--field) }
+.seg button, .chips button { background: transparent; border: 0; color: var(--muted); font-weight: 600 }
+.seg button { padding: 6px 13px; border-radius: 7px }
+.seg .on { background: var(--selected); color: white }
+.chips button { padding: 6px 9px; border-radius: 16px; font-size: 13px }
+.chips .on, .chips button:hover { background: var(--soft); color: var(--accent) }
+#refresh { font-size: 20px; line-height: 1; min-height: 37px; width: 40px }
+#filter-toggle { display: none }
+.dates { display: flex; gap: 6px; align-items: center; color: var(--muted) }
+.dates input { width: 142px; min-width: 0 }
+#count { margin-left: auto; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums }
+#reset { color: var(--accent); background: transparent; border: 0 }
+main { width: calc(100% - 36px); padding-bottom: 64px }
+.day { position: sticky; top: var(--hh); z-index: 5; display: flex; justify-content: center; padding: 14px 0 10px; pointer-events: none }
+.day span { background: var(--field); color: var(--muted); border: 1px solid var(--line); border-radius: 20px; padding: 3px 13px; font-size: 13px; font-weight: 600 }
+.card { display: flex; gap: 12px; background: var(--card); border: 1px solid var(--line); border-radius: 13px; padding: 13px 16px; margin-bottom: 8px }
+.ava { flex: none; width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center; color: white; font-weight: 650; text-decoration: none }
+.body { flex: 1; min-width: 0 }
+.meta, .status { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 8px }
+.meta { font-size: 13px; color: var(--muted); overflow-wrap: anywhere }
+.name { color: var(--text); font-weight: 650; font-size: 15px; text-decoration: none }
+a.name:hover, .link:hover { text-decoration: underline }
+.uid { color: var(--accent); background: var(--soft); border: 0; font: 12px/1.5 Consolas, monospace; padding: 1px 5px; border-radius: 5px }
+.status { margin-left: auto; font-size: 12px; font-variant-numeric: tabular-nums }
+.badge { border-radius: 6px; padding: 1px 7px; font-weight: 600 }
+.del { color: var(--del); background: var(--del-bg) }
+.edit { color: var(--edit); background: var(--edit-bg) }
+.text, .edits { white-space: pre-wrap; overflow-wrap: anywhere }
+.text { font-size: 16px; margin-top: 5px }
+.text.clamp { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden }
+.more { border: 0; background: transparent; color: var(--accent); padding: 4px 0 }
+.media { margin-top: 8px; color: var(--muted) }
+.media img, .media video { display: block; max-width: 100%; max-height: 300px; border-radius: 10px }
+.media audio { max-width: 100% }
+.media a, .link { color: var(--accent) }
+.edits { margin-top: 8px; padding: 7px 11px; background: var(--field); border-left: 3px solid var(--edit); border-radius: 2px 8px 8px 2px; font-size: 14px }
+.edits .old { color: var(--muted); text-decoration: line-through }
+.edits .new + .old { margin-top: 6px }
+.end { text-align: center; color: var(--muted); padding: 24px 0 }
+#top { position: fixed; right: 16px; bottom: 16px; z-index: 6; border-radius: 20px }
+@media (max-width: 700px) {
+  header { padding: 9px 12px; max-height: 65dvh; overflow-y: auto }
+  .bar { gap: 6px }
+  #db { max-width: 38% }
+  #q { flex: 1 1 52% }
+  .seg { margin-right: auto }
+  #filter-toggle { display: inline-block }
+  #filter-toggle[aria-expanded="false"] { color: var(--accent) }
+  header:has(#filter-toggle[aria-expanded="false"]) :is(.filter-row, .dates, #reset) { display: none }
+  .filter-row select { flex: 1 1 110px; min-width: 0; max-width: 100% }
+  .chips { width: 100% }
+  .dates { flex: 1 1 100% }
+  .dates input { width: calc(50% - 14px) }
+  #count { margin-left: 0; font-size: 12px; white-space: nowrap }
+  main { width: calc(100% - 16px) }
+  .card { padding: 11px; gap: 8px }
+  .ava { width: 31px; height: 31px; font-size: 13px }
+  .status { margin-left: 0; flex-basis: 100% }
+  .day { padding: 8px 0 }
+}
 </style>
 </head>
 <body>
 <header>
 <div class="bar">
   <select id="db" title="Аккаунт"></select>
-  <input id="q" type="search" placeholder="Поиск по тексту, автору, чату" autocomplete="off">
-  <div class="seg"><button id="k-deleted" class="on">Удалённые</button><button id="k-edited">Изменённые</button></div>
-  <button id="refresh" title="Обновить">↻</button>
+  <input id="q" type="search" aria-label="Поиск по тексту, автору или чату" placeholder="Поиск по тексту, автору, чату" autocomplete="off">
+  <div class="seg" role="group" aria-label="Тип события"><button id="k-deleted" class="on" aria-pressed="true">Удалённые</button><button id="k-edited" aria-pressed="false">Изменённые</button></div>
+  <button id="filter-toggle" aria-expanded="false" aria-controls="facets period">Фильтры</button>
+  <button id="refresh" title="Обновить" aria-label="Обновить журнал">↻</button>
 </div>
-<div class="bar">
+<div class="bar filter-row" id="facets">
   <select id="chat" title="Чат"></select>
   <select id="sender" title="Отправитель"></select>
   <select id="media" title="Вложение"></select>
   <div class="chips" id="chips">
     <button data-d="all" class="on">Всё</button><button data-d="0">Сегодня</button><button data-d="1">Вчера</button><button data-d="7">7 дн</button><button data-d="30">30 дн</button>
   </div>
+</div>
+<div class="bar" id="period">
   <div class="dates"><input id="from" type="date" title="С"> — <input id="to" type="date" title="По"></div>
   <button id="reset">Сбросить</button>
-  <span id="count"></span>
+  <span id="count" role="status"></span>
 </div>
 </header>
 <main><div id="list"></div><div id="sentinel" class="end"></div></main>
@@ -163,7 +213,7 @@ function mediaBlock(m) {
   if (!m.media_url) return m.media_type ? el("div", "media", "[" + m.media_type + " — файл не сохранён]") : null;
   const box = el("div", "media");
   const mime = m.media_mime || "";
-  if (mime.startsWith("image/")) { const i = el("img"); i.loading = "lazy"; i.src = m.media_url; box.append(i); }
+  if (mime.startsWith("image/")) { const i = el("img"); i.alt = "Изображение из сообщения"; i.loading = "lazy"; i.src = m.media_url; box.append(i); }
   else if (mime.startsWith("video/")) {
     const v = el("video");
     v.controls = true;
@@ -180,7 +230,7 @@ function mediaBlock(m) {
 // A t.me/<username> link always opens the profile. tg://user?id= only works when
 // the local Telegram app already knows that user; otherwise it just opens the app.
 const profileUrl = m => m.sender_username ? "https://t.me/" + m.sender_username : "tg://user?id=" + m.sender_id;
-const avatarColor = id => "hsl(" + (Math.abs(Number(id) || 0) * 47 % 360) + " 55% 50%)";
+const avatarColor = id => "hsl(" + (Math.abs(Number(id) || 0) * 47 % 360) + " 40% 32%)";
 
 const URL_RE = /(https?:\/\/[^\s<>"]+|(?:^|(?<=\s))(?:t\.me|www\.)[^\s<>"]+)/g;
 
@@ -209,6 +259,14 @@ function avatar(m) {
   return a;
 }
 
+// Recheck after a resize: a short desktop message can wrap to five lines on mobile.
+const textObserver = new ResizeObserver(entries => {
+  for (const {target} of entries) {
+    const button = target.nextElementSibling;
+    if (target.classList.contains("clamp")) button.hidden = target.scrollHeight <= target.clientHeight + 1;
+  }
+});
+
 function card(m) {
   const c = el("div", "card");
   const body = el("div", "body");
@@ -225,17 +283,28 @@ function card(m) {
     });
     meta.append(uid);
   }
-  meta.append(el("span", "", "в " + (m.chat_title || "—")), el("span", "", fmtTime(m.date)));
-  if (m.deleted) meta.append(el("span", "badge del", "удалено"));
-  if (m.edits.length) meta.append(el("span", "badge edit", "изменено ×" + m.edits.length));
+  const status = el("span", "status");
+  status.append(el("span", "", fmtTime(m.date)));
+  if (m.deleted) status.append(el("span", "badge del", "Удалено"));
+  if (m.edits.length) status.append(el("span", "badge edit", "Изменено ×" + m.edits.length));
+  meta.append(el("span", "", "в " + (m.chat_title || "—")), status);
   c.append(avatar(m), body);
   body.append(meta);
   if (m.text) {
     const t = el("div", "text clamp");
     t.append(...linkify(m.text));
-    t.title = "Нажмите, чтобы развернуть";
-    t.onclick = () => t.classList.toggle("clamp");
-    body.append(t);
+    const more = el("button", "more", "Показать полностью");
+    more.hidden = true;
+    more.setAttribute("aria-expanded", "false");
+    const toggleText = () => {
+      const collapsed = t.classList.toggle("clamp");
+      more.textContent = collapsed ? "Показать полностью" : "Свернуть";
+      more.setAttribute("aria-expanded", String(!collapsed));
+    };
+    more.onclick = toggleText;
+    t.onclick = () => { if (!more.hidden && !window.getSelection()?.toString()) toggleText(); };
+    body.append(t, more);
+    textObserver.observe(t);
   }
   const media = mediaBlock(m);
   if (media) body.append(media);
@@ -271,7 +340,10 @@ async function loadMore() {
 
 function resetList() {
   state.gen++; state.offset = 0; state.done = false; state.loading = false;
+  textObserver.disconnect();
   $("list").replaceChildren(); $("list").dataset.lastDay = "";
+  const active = [state.chat, state.sender, state.media, state.from || state.to].filter(Boolean).length;
+  $("filter-toggle").textContent = active ? "Фильтры · " + active : "Фильтры";
   $("sentinel").textContent = "";
   window.scrollTo(0, 0);
   loadMore();
@@ -299,7 +371,11 @@ async function loadFacets() {
 async function reloadAll() { await loadFacets(); resetList(); }
 
 function setChip(value) {
-  for (const b of $("chips").children) b.classList.toggle("on", b.dataset.d === value);
+  for (const b of $("chips").children) {
+    const selected = b.dataset.d === value;
+    b.classList.toggle("on", selected);
+    b.setAttribute("aria-pressed", String(selected));
+  }
 }
 
 function applyChip(value) {
@@ -316,6 +392,11 @@ function applyChip(value) {
 }
 
 async function init() {
+  setChip("all");
+  $("filter-toggle").onclick = e => {
+    const button = e.currentTarget;
+    button.setAttribute("aria-expanded", String(button.getAttribute("aria-expanded") !== "true"));
+  };
   const dbs = (await api("/api/dbs", {})).dbs;
   for (const d of dbs) $("db").append(new Option(d.label, d.id));
   state.db = dbs.length ? dbs[0].id : "";
@@ -327,14 +408,17 @@ async function init() {
   for (const k of ["deleted", "edited"]) {
     $("k-" + k).onclick = () => {
       state.kind = k; state.chat = state.sender = state.media = "";
-      $("k-deleted").classList.toggle("on", k === "deleted");
-      $("k-edited").classList.toggle("on", k === "edited");
+      for (const kind of ["deleted", "edited"]) {
+        $("k-" + kind).classList.toggle("on", k === kind);
+        $("k-" + kind).setAttribute("aria-pressed", String(k === kind));
+      }
       reloadAll();
     };
   }
   $("chips").onclick = e => { if (e.target.dataset.d) applyChip(e.target.dataset.d); };
   for (const id of ["from", "to"]) $(id).onchange = e => { state[id] = e.target.value; setChip(""); reloadAll(); };
   $("reset").onclick = () => {
+    clearTimeout(t);
     state.chat = state.sender = state.media = state.q = ""; $("q").value = "";
     applyChip("all");
   };
