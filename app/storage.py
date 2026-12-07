@@ -223,25 +223,31 @@ class Storage:
         tracked total is back under target_bytes. Message rows and their text
         stay — only media_path/media_size are cleared. Returns the freed file
         paths for the caller to unlink from disk."""
-        total = self.media_total_bytes()
-        if total <= target_bytes:
+        if self.media_total_bytes() <= target_bytes:
             return []
-        rows = self.conn.execute(
-            "SELECT chat_id, msg_id, media_path, media_size FROM messages "
-            "WHERE media_path IS NOT NULL ORDER BY date ASC"
-        ).fetchall()
         paths: list[str] = []
-        for row in rows:
+        with self.conn:
+            # Recheck under the write lock: the viewer can delete rows concurrently.
+            if not self.conn.in_transaction:
+                self.conn.execute("BEGIN IMMEDIATE")
+            total = self.media_total_bytes()
             if total <= target_bytes:
-                break
-            paths.append(row["media_path"])
-            total -= row["media_size"] or 0
-            self.conn.execute(
+                return []
+            row_ids: list[tuple[int]] = []
+            with closing(self.conn.execute(
+                "SELECT rowid, media_path, media_size FROM messages "
+                "WHERE media_path IS NOT NULL ORDER BY date, rowid"
+            )) as rows:
+                for row in rows:
+                    paths.append(row["media_path"])
+                    row_ids.append((row["rowid"],))
+                    total -= row["media_size"] or 0
+                    if total <= target_bytes:
+                        break
+            self.conn.executemany(
                 "UPDATE messages SET media_path = NULL, media_size = NULL "
-                "WHERE chat_id = ? AND msg_id = ?",
-                (row["chat_id"], row["msg_id"]),
+                "WHERE rowid = ?", row_ids,
             )
-        self.conn.commit()
         return paths
 
     def alive_ids(

@@ -1,4 +1,7 @@
+from __future__ import annotations
+
 import sqlite3
+from pathlib import Path
 
 import pytest
 
@@ -345,6 +348,29 @@ def test_evict_oldest_media_noop_when_already_under_target(tmp_path):
     db.close()
 
 
+def test_small_quota_overrun_reads_only_oldest_candidates(tmp_path: Path) -> None:
+    db = open_db(tmp_path)
+    with db.conn:
+        db.conn.executemany(
+            "INSERT INTO messages(chat_id, msg_id, date, media_path, media_size) "
+            "VALUES (1, ?, 100, ?, ?)",
+            [(1000 - i, str(i), None if i == 0 else 10) for i in range(1000)],
+        )
+    candidates_read = 0
+
+    def count_candidates(cursor: sqlite3.Cursor, values: tuple) -> sqlite3.Row:
+        nonlocal candidates_read
+        if any(column[0] == "media_path" for column in cursor.description):
+            candidates_read += 1
+        return sqlite3.Row(cursor, values)
+
+    db.conn.row_factory = count_candidates
+    assert db.evict_oldest_media(9980) == ["0", "1"]
+    assert candidates_read < 1000
+    assert db.media_total_bytes() == 9980
+    db.close()
+
+
 def test_evict_oldest_media_keeps_message_row(tmp_path):
     """Eviction drops the media reference only — text and metadata survive."""
     db = open_db(tmp_path)
@@ -464,6 +490,7 @@ def test_migrate_adds_sender_username_to_old_database(tmp_path):
     db.save_message(make_msg(sender_username="alice"))
     assert db.find_message(-1001, 10).sender_username == "alice"
     db.close()
+
 
 def test_watch_senders_crud(tmp_path):
     db = open_db(tmp_path)
