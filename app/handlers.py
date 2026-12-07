@@ -447,20 +447,34 @@ class MessageLogger:
         for attempt in (1, 2):
             try:
                 sent_msg = None
-                if media_path and os.path.exists(media_path):
+                attachment = media_path if media_path and os.path.isfile(media_path) else None
+                attachment_type = media_type
+                separate_reply = reply_media_path
+                if (self.report_bot is not None and attachment is None
+                        and reply_media_path and os.path.isfile(reply_media_path)):
+                    attachment = reply_media_path
+                    attachment_type = reply_media_type
+                    separate_reply = None
+                if attachment:
                     send_kw: dict = {
                         "caption": text,
                         "parse_mode": "html",
                         "supports_streaming": True,
                     }
-                    send_kw["media_type"] = media_type
+                    kind = (attachment_type or "").lower()
+                    send_kw["media_type"] = attachment_type
+                    if kind in ("голосовое", "голос", "voice"):
+                        send_kw["voice_note"] = True
                     try:
-                        sent_msg = await self._send_file(
-                            self.log_target_id,
-                            media_path,
-                            **send_kw,
-                        )
+                        try:
+                            sent_msg = await self._send_file(self.log_target_id, attachment, **send_kw)
+                        except PhotoInvalidDimensionsError:
+                            self.log.warning("photo dimensions rejected, resending %s as a document", attachment)
+                            send_kw.pop("supports_streaming", None)
+                            send_kw["force_document"] = True
+                            sent_msg = await self._send_file(self.log_target_id, attachment, **send_kw)
                     except MediaCaptionTooLongError:
+                        separate_reply = reply_media_path
                         self.log.warning(
                             "caption too long for media, sending report as text-only"
                         )
@@ -469,19 +483,6 @@ class MessageLogger:
                             text,
                             parse_mode="html",
                             link_preview=False,
-                        )
-                    except PhotoInvalidDimensionsError:
-                        self.log.warning(
-                            "photo dimensions rejected, resending %s as a document",
-                            media_path,
-                        )
-                        doc_kw = dict(send_kw)
-                        doc_kw.pop("supports_streaming", None)
-                        doc_kw["force_document"] = True
-                        sent_msg = await self._send_file(
-                            self.log_target_id,
-                            media_path,
-                            **doc_kw,
                         )
                 else:
                     sent_msg = await self._send_message(
@@ -492,8 +493,8 @@ class MessageLogger:
                     )
 
                 if (
-                    reply_media_path
-                    and os.path.exists(reply_media_path)
+                    separate_reply
+                    and os.path.exists(separate_reply)
                     and sent_msg is not None
                 ):
                     try:
@@ -506,7 +507,7 @@ class MessageLogger:
                             reply_target if isinstance(reply_target, int) else None
                         )
                         await self._send_reply_media(
-                            reply_media_path,
+                            separate_reply,
                             media_type=reply_media_type,
                             author=reply_media_author,
                             reply_to=reply_to_id,

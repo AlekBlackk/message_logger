@@ -1,8 +1,11 @@
 import asyncio
 import types
+from unittest.mock import AsyncMock
 
 import pytest
 
+from app.report_bot import ReportBot
+from telethon.errors import MediaCaptionTooLongError
 from app.storage import StoredMessage
 from tests.test_handlers_new import make_logger
 
@@ -909,6 +912,31 @@ async def test_deletion_sends_reply_media(tmp_path):
     db.close()
 
 
+@pytest.mark.parametrize("long_caption", [False, True])
+async def test_bot_combines_text_and_quoted_video_note(tmp_path, long_caption):
+    logger, _, db = make_logger(tmp_path)
+    path = tmp_path / "round.mp4"
+    path.write_bytes(b"video")
+    seed(db, chat_id=-1001, msg_id=1, is_channel=True, media_path=str(path),
+         media_type="видеосообщение")
+    seed(db, chat_id=-1001, msg_id=2, is_channel=True, text="Победитель",
+         reply_to_msg_id=1)
+    bot = ReportBot("test", 42)
+    logger.report_bot = bot
+    results = [MediaCaptionTooLongError(None), {"message_id": 3}] if long_caption else []
+    bot._request = AsyncMock(side_effect=[*results, {"message_id": 4}])
+    try:
+        await logger.on_message_deleted(delete_event([2], chat_id=-1001))
+        calls = bot._request.await_args_list
+        expected = ["sendVideo", "sendMessage", "sendVideoNote"] if long_caption else ["sendVideo"]
+        assert [call.args[0] for call in calls] == expected
+        assert "Победитель" in calls[0].args[1]["caption"]
+        assert db.find_message(-1001, 2).deleted
+    finally:
+        await bot.close()
+        db.close()
+
+
 async def test_deletion_sends_reply_media_when_both_have_media(tmp_path):
     logger, client, db = make_logger(tmp_path)
     parent_media = tmp_path / "parent.mp4"
@@ -1437,6 +1465,7 @@ async def test_live_and_reconcile_send_only_one_report(tmp_path):
     assert await asyncio.gather(live, reconcile) == [True, False]
     assert len(client.sent) == 1
     db.close()
+
 
 async def test_filtered_chat_reports_tracked_and_anon_admin_with_other_reply_context(tmp_path):
     parent_media = tmp_path / "parent.jpg"
