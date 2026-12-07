@@ -33,10 +33,10 @@ _PURGE_MAX_DAYS = 36500
 
 _PURGE_USAGE = (
     "<b>/purge</b> — очистка сообщений из БД.\n"
-    "/purge <дни> — за последние N дней, все чаты (dry-run)\n"
-    "/purge <@chat|id> — вся история чата (dry-run). Отрицательный id "
+    "/purge 7 — за последние 7 дней, все чаты (предпросмотр)\n"
+    "/purge @chat — вся история чата (предпросмотр). Отрицательный id "
     "(группы/каналы) распознаётся напрямую; для личных чатов используй @username\n"
-    "/purge <@chat|id> <дни> — чат + последние N дней (dry-run)\n"
+    "/purge @chat 7 — последние 7 дней в этом чате (предпросмотр)\n"
     "Добавь confirm в конец, чтобы реально удалить."
 )
 
@@ -47,7 +47,7 @@ _HELP_TEXT = (
     "/unwatch [@username|id] [@sender|id|self] — снять чат со слежения "
     "(или убрать отправителя из фильтра)\n"
     "/list — список отслеживаемых чатов\n"
-    "/purge <дни|@chat> [дни] [confirm] — очистить сообщения из БД, "
+    "/purge дни|@chat [дни] [confirm] — очистить сообщения из БД, "
     "подробности: /purge без аргументов\n"
     "/clear [дни] — удалить отчёты бота из этого чата: все или за последние N дней "
     "(заметки и чужие сообщения не трогает)\n"
@@ -344,7 +344,7 @@ class CommandHandler:
             return
         if days is not None and days > _PURGE_MAX_DAYS:
             await self.logger.send_report(
-                f"⚠️ /purge: число дней должно быть <= {_PURGE_MAX_DAYS}"
+                f"⚠️ /purge: укажи не более {_PURGE_MAX_DAYS} дней"
             )
             return
 
@@ -354,11 +354,12 @@ class CommandHandler:
             try:
                 chat_id, entity = await self._resolve(event, chat_ref)
             except Exception as exc:
-                await self.logger.send_report(f"⚠️ /purge: {exc}")
+                await self.logger.send_report(f"⚠️ /purge: {html.escape(str(exc))}")
                 return
             scope_label = self.logger.chat_label(chat_id)
             if scope_label == str(chat_id):
                 scope_label = utils.get_display_name(entity) or scope_label
+            scope_label = html.escape(scope_label)
 
         cutoff_ts = int(time.time()) - days * 86400 if days is not None else None
         age_desc = f", за последние {days} дн." if days is not None else ""

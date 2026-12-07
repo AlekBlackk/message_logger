@@ -254,6 +254,7 @@ async def test_purge_no_args_shows_usage(tmp_path):
     await handler.on_command(FakeEvent("/purge"))
     assert client.sent
     assert "confirm" in client.sent[-1][1]
+    assert "<" not in client.sent[-1][1].replace("<b>", "").replace("</b>", "")
     db.close()
 
 
