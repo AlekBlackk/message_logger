@@ -821,18 +821,33 @@ class ViewerHandler(BaseHTTPRequestHandler):
                 f"SELECT m.* FROM messages m WHERE {where} ORDER BY m.date DESC, m.msg_id DESC LIMIT ? OFFSET ?",
                 (*params, PAGE_SIZE + 1, offset),
             ).fetchall()
-            items = [self._item(conn, db_name, row) for row in rows[:PAGE_SIZE]]
+            page = rows[:PAGE_SIZE]
+            edits = self._page_edits(conn, page)
+            items = [self._item(db_name, row, edits.get((row["chat_id"], row["msg_id"]), []))
+                     for row in page]
         conn.close()
         payload = {"items": items, "has_more": len(rows) > PAGE_SIZE}
         if total is not None:
             payload["total"] = total
         self._json(payload)
 
-    def _item(self, conn: sqlite3.Connection, db_name: str, row: sqlite3.Row) -> dict:
-        edits = conn.execute(
-            "SELECT old_text, new_text, date FROM edits WHERE chat_id = ? AND msg_id = ? ORDER BY date",
-            (row["chat_id"], row["msg_id"]),
-        ).fetchall()
+    @staticmethod
+    def _page_edits(conn: sqlite3.Connection, page: list[sqlite3.Row]) -> dict[tuple[int, int], list[dict]]:
+        histories: dict[tuple[int, int], list[dict]] = {}
+        if not page:
+            return histories
+        placeholders = ", ".join(["(?, ?)"] * len(page))
+        keys = [value for row in page for value in (row["chat_id"], row["msg_id"])]
+        for chat, msg, old, new, date in conn.execute(
+            f"WITH page(chat_id, msg_id) AS (VALUES {placeholders}) "
+            "SELECT e.chat_id, e.msg_id, e.old_text, e.new_text, e.date "
+            "FROM page JOIN edits e USING (chat_id, msg_id) ORDER BY e.date, e.rowid",
+            keys,
+        ):
+            histories.setdefault((chat, msg), []).append({"old_text": old, "new_text": new, "date": date})
+        return histories
+
+    def _item(self, db_name: str, row: sqlite3.Row, edits: list[dict]) -> dict:
         media_url, media_mime, preview_url = None, None, None
         if row["media_path"] and self._media_file(row["media_path"]):
             query = urlencode({"db": db_name, "chat": row["chat_id"], "msg": row["msg_id"]})
@@ -848,7 +863,7 @@ class ViewerHandler(BaseHTTPRequestHandler):
             "text": row["text"], "media_type": row["media_type"],
             "media_url": media_url, "media_mime": media_mime, "preview_url": preview_url,
             "date": row["date"],
-            "deleted": bool(row["deleted"]), "edits": [dict(e) for e in edits],
+            "deleted": bool(row["deleted"]), "edits": edits,
         }
 
     @staticmethod
