@@ -44,6 +44,14 @@ CREATE TABLE IF NOT EXISTS watch_chats (
     added_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS watch_senders (
+    chat_id   INTEGER NOT NULL,
+    sender_id INTEGER NOT NULL,
+    label     TEXT,
+    added_at  INTEGER NOT NULL,
+    PRIMARY KEY (chat_id, sender_id)
+);
+
 CREATE TABLE IF NOT EXISTS report_messages (
     msg_id INTEGER PRIMARY KEY,
     date   INTEGER
@@ -236,14 +244,28 @@ class Storage:
         self.conn.commit()
         return paths
 
-    def alive_ids(self, chat_id: int, since_ts: int) -> list[int]:
+    def alive_ids(
+        self,
+        chat_id: int,
+        since_ts: int,
+        sender_ids: set[int] | None = None,
+    ) -> list[int]:
         """Ids this chat is still believed to hold, for reconciliation against
         Telegram — anything missing there was deleted without an update."""
-        rows = self.conn.execute(
+        if sender_ids is not None and len(sender_ids) == 0:
+            return []
+        query = (
             "SELECT msg_id FROM messages "
-            "WHERE chat_id = ? AND deleted = 0 AND date >= ? ORDER BY msg_id ASC",
-            (chat_id, since_ts),
-        ).fetchall()
+            "WHERE chat_id = ? AND deleted = 0 AND date >= ?"
+        )
+        params: list[int] = [chat_id, since_ts]
+        if sender_ids is not None:
+            ordered = sorted(sender_ids)
+            placeholders = ", ".join("?" for _ in ordered)
+            query += f" AND sender_id IN ({placeholders})"
+            params.extend(ordered)
+        query += " ORDER BY msg_id ASC"
+        rows = self.conn.execute(query, params).fetchall()
         return [r["msg_id"] for r in rows]
 
     def recent_chats(self, since_ts: int) -> list[int]:
@@ -296,6 +318,7 @@ class Storage:
 
     def remove_watch(self, chat_id: int) -> None:
         self.conn.execute("DELETE FROM watch_chats WHERE chat_id = ?", (chat_id,))
+        self.conn.execute("DELETE FROM watch_senders WHERE chat_id = ?", (chat_id,))
         self.conn.commit()
 
     def list_watch(self) -> list[tuple[int, str | None, int]]:
@@ -303,6 +326,67 @@ class Storage:
             "SELECT chat_id, label, added_at FROM watch_chats ORDER BY added_at ASC"
         ).fetchall()
         return [(r["chat_id"], r["label"], r["added_at"]) for r in rows]
+
+    def add_watch_sender(
+        self, chat_id: int, sender_id: int, label: str | None, added_at: int
+    ) -> None:
+        self.conn.execute(
+            "INSERT OR REPLACE INTO watch_senders (chat_id, sender_id, label, added_at) "
+            "VALUES (?, ?, ?, ?)",
+            (chat_id, sender_id, label, added_at),
+        )
+        self.conn.commit()
+
+    def remove_watch_sender(self, chat_id: int, sender_id: int) -> bool:
+        cur = self.conn.execute(
+            "DELETE FROM watch_senders WHERE chat_id = ? AND sender_id = ?",
+            (chat_id, sender_id),
+        )
+        self.conn.commit()
+        return cur.rowcount > 0
+
+    def clear_watch_senders(self, chat_id: int) -> int:
+        cur = self.conn.execute(
+            "DELETE FROM watch_senders WHERE chat_id = ?",
+            (chat_id,),
+        )
+        self.conn.commit()
+        return cur.rowcount
+
+    def list_watch_senders(
+        self, chat_id: int | None = None
+    ) -> list[tuple[int, int, str | None, int]]:
+        if chat_id is None:
+            rows = self.conn.execute(
+                "SELECT chat_id, sender_id, label, added_at FROM watch_senders "
+                "ORDER BY added_at ASC, sender_id ASC"
+            ).fetchall()
+        else:
+            rows = self.conn.execute(
+                "SELECT chat_id, sender_id, label, added_at FROM watch_senders "
+                "WHERE chat_id = ? ORDER BY added_at ASC, sender_id ASC",
+                (chat_id,),
+            ).fetchall()
+        return [
+            (r["chat_id"], r["sender_id"], r["label"], r["added_at"]) for r in rows
+        ]
+
+    def watch_senders_map(self) -> dict[int, set[int]]:
+        result: dict[int, set[int]] = {}
+        for chat_id, sender_id, _, _ in self.list_watch_senders():
+            result.setdefault(chat_id, set()).add(sender_id)
+        return result
+
+    def find_cached_sender(self, chat_id: int, sender_id: int) -> tuple[bool, str | None]:
+        row = self.conn.execute(
+            "SELECT sender_name FROM messages "
+            "WHERE chat_id = ? AND sender_id = ? "
+            "ORDER BY date DESC, msg_id DESC LIMIT 1",
+            (chat_id, sender_id),
+        ).fetchone()
+        if row is None:
+            return (False, None)
+        return (True, row["sender_name"])
 
     # Ids of messages this account's bot sent to LOG_TARGET, so /clear removes
     # only its own reports and never the user's notes. Each account has its own

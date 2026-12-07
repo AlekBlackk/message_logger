@@ -464,3 +464,80 @@ def test_migrate_adds_sender_username_to_old_database(tmp_path):
     db.save_message(make_msg(sender_username="alice"))
     assert db.find_message(-1001, 10).sender_username == "alice"
     db.close()
+
+def test_watch_senders_crud(tmp_path):
+    db = open_db(tmp_path)
+    assert db.list_watch_senders() == []
+    assert db.watch_senders_map() == {}
+
+    db.add_watch_sender(-1001, 200, "Bob", 1000)
+    db.add_watch_sender(-1001, 100, "Alice", 1000)
+    db.add_watch_sender(-1002, 300, None, 1005)
+    # Replace updates label and added_at for existing (chat_id, sender_id)
+    db.add_watch_sender(-1001, 200, "Bobby", 1010)
+
+    assert db.list_watch_senders() == [
+        (-1001, 100, "Alice", 1000),
+        (-1002, 300, None, 1005),
+        (-1001, 200, "Bobby", 1010),
+    ]
+    assert db.list_watch_senders(-1001) == [
+        (-1001, 100, "Alice", 1000),
+        (-1001, 200, "Bobby", 1010),
+    ]
+    assert db.list_watch_senders(-1002) == [(-1002, 300, None, 1005)]
+    assert db.watch_senders_map() == {-1001: {100, 200}, -1002: {300}}
+
+    assert db.remove_watch_sender(-1001, 100) is True
+    assert db.remove_watch_sender(-1001, 100) is False
+    assert db.list_watch_senders(-1001) == [(-1001, 200, "Bobby", 1010)]
+
+    db.add_watch_sender(-1001, 101, "Carol", 1020)
+    assert db.clear_watch_senders(-1001) == 2
+    assert db.clear_watch_senders(-1001) == 0
+    assert db.list_watch_senders() == [(-1002, 300, None, 1005)]
+    db.close()
+
+
+def test_remove_watch_also_clears_watch_senders_for_that_chat(tmp_path):
+    db = open_db(tmp_path)
+    db.add_watch(-1001, "Chat A", 1000)
+    db.add_watch(-1002, "Chat B", 1001)
+    db.add_watch_sender(-1001, 10, "Alice", 1000)
+    db.add_watch_sender(-1001, 20, "Bob", 1001)
+    db.add_watch_sender(-1002, 30, "Carol", 1002)
+
+    db.remove_watch(-1001)
+
+    assert db.list_watch() == [(-1002, "Chat B", 1001)]
+    assert db.list_watch_senders() == [(-1002, 30, "Carol", 1002)]
+    db.close()
+
+
+def test_alive_ids_filters_by_sender_ids(tmp_path):
+    db = open_db(tmp_path)
+    db.save_message(make_msg(chat_id=-1001, msg_id=1, sender_id=42, date=100))
+    db.save_message(make_msg(chat_id=-1001, msg_id=2, sender_id=99, date=200))
+    db.save_message(make_msg(chat_id=-1001, msg_id=3, sender_id=42, date=300))
+    db.save_message(make_msg(chat_id=-1001, msg_id=4, sender_id=42, date=400, deleted=True))
+
+    assert db.alive_ids(-1001, 0) == [1, 2, 3]
+    assert db.alive_ids(-1001, 0, sender_ids=None) == [1, 2, 3]
+    assert db.alive_ids(-1001, 0, sender_ids={42}) == [1, 3]
+    assert db.alive_ids(-1001, 200, sender_ids={42}) == [3]
+    assert db.alive_ids(-1001, 0, sender_ids=set()) == []
+    db.close()
+
+
+def test_find_cached_sender(tmp_path):
+    db = open_db(tmp_path)
+    assert db.find_cached_sender(-1001, 42) == (False, None)
+
+    db.save_message(make_msg(chat_id=-1001, msg_id=1, sender_id=42, sender_name="Old Name", date=100))
+    db.save_message(make_msg(chat_id=-1001, msg_id=2, sender_id=42, sender_name="New Name", date=200))
+    db.save_message(make_msg(chat_id=-1001, msg_id=3, sender_id=99, sender_name=None, date=200))
+
+    assert db.find_cached_sender(-1001, 42) == (True, "New Name")
+    assert db.find_cached_sender(-1001, 99) == (True, None)
+    assert db.find_cached_sender(-1002, 42) == (False, None)
+    db.close()

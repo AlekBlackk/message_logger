@@ -271,6 +271,7 @@ async def run_account(label: str, cfg: Config, stop: asyncio.Event) -> bool:
         else:
             log_target_id = utils.get_peer_id(await client.get_entity(cfg.log_target))
         watch_ids = await load_watch_ids(client, storage, cfg)
+        watch_senders = storage.watch_senders_map()
         ignore_ids = await resolve_peer_ids(client, cfg.ignore_chats)
         ignore_ids.add(log_target_id)  # never cache our own reports
         acc_log.info(
@@ -286,6 +287,7 @@ async def run_account(label: str, cfg: Config, stop: asyncio.Event) -> bool:
             config=cfg,
             log_target_id=log_target_id,
             watch_ids=watch_ids,
+            watch_senders=watch_senders,
             ignore_ids=ignore_ids,
             log=acc_log,
             report_bot=report_bot,

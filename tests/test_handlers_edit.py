@@ -6,14 +6,22 @@ from tests.test_handlers_new import fake_event, make_logger
 pytestmark = pytest.mark.asyncio
 
 
-def seed(db, text="old", chat_id=-1001, msg_id=5, is_channel=True, reply_to_msg_id=None):
+def seed(
+    db,
+    text="old",
+    chat_id=-1001,
+    msg_id=5,
+    is_channel=True,
+    reply_to_msg_id=None,
+    sender_id=42,
+):
     db.save_message(
         StoredMessage(
             chat_id=chat_id,
             msg_id=msg_id,
             is_channel=is_channel,
             chat_title="My Chat",
-            sender_id=42,
+            sender_id=sender_id,
             sender_name="Alice",
             text=text,
             media_path=None,
@@ -122,4 +130,42 @@ async def test_replayed_edit_after_cache_replay_is_not_reported_twice(tmp_path):
     assert len(client.sent) == 1
     assert db.get_edits(-1001, 5) == [("old", "new", 1700000000)]
     assert db.find_message(-1001, 5).text == "new"
+    db.close()
+
+
+async def test_edit_from_tracked_sender_and_anon_admin_is_reported(tmp_path):
+    from telethon.tl.types import Channel
+
+    anon_chat_id = -1000000000001
+    logger, client, db = make_logger(
+        tmp_path,
+        watch_senders={-1001: {42}, anon_chat_id: {anon_chat_id}},
+    )
+    seed(db, chat_id=-1001, msg_id=5, sender_id=42, text="old user")
+    await logger.on_message_edited(
+        fake_event(chat_id=-1001, msg_id=5, sender_id=42, text="new user")
+    )
+    assert db.get_edits(-1001, 5) == [("old user", "new user", 1700000000)]
+    assert len(client.sent) == 1
+    assert "new user" in client.sent[0][1]
+
+    seed(db, chat_id=anon_chat_id, msg_id=6, sender_id=anon_chat_id, text="old anon")
+    anon_event = fake_event(chat_id=anon_chat_id, msg_id=6, sender_id=anon_chat_id, text="new anon")
+    anon_event.sender = Channel(id=1, title="My Chat", photo=None, date=None)
+    await logger.on_message_edited(anon_event)
+    assert db.get_edits(anon_chat_id, 6) == [("old anon", "new anon", 1700000000)]
+    assert len(client.sent) == 2
+    assert "new anon" in client.sent[1][1]
+    db.close()
+
+
+async def test_edit_from_untracked_sender_updates_cache_without_report_or_history(tmp_path):
+    logger, client, db = make_logger(tmp_path, watch_senders={-1001: {100}})
+    seed(db, chat_id=-1001, msg_id=5, sender_id=42, text="old")
+    await logger.on_message_edited(
+        fake_event(chat_id=-1001, msg_id=5, sender_id=42, text="new")
+    )
+    assert db.find_message(-1001, 5).text == "new"
+    assert db.get_edits(-1001, 5) == []
+    assert client.sent == []
     db.close()

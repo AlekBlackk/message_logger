@@ -116,6 +116,37 @@ async def test_run_account_wires_log_target_into_ignore_set(tmp_path, monkeypatc
     assert result is True
 
 
+async def test_run_account_wires_watch_senders_from_storage(tmp_path, monkeypatch):
+    """run_account() must load watch_senders from Storage and pass them to MessageLogger."""
+    cfg = make_config(tmp_path, log_target="me")
+    db = main.Storage(cfg.db_path)
+    db.add_watch_sender(-1001, 42, "@alice", 100)
+    db.add_watch_sender(-1001, 43, "@bob", 101)
+    db.add_watch_sender(-1002, 99, "@carol", 102)
+    db.close()
+
+    client = FakeRunClient({"me": entity(777)})
+    monkeypatch.setattr(main, "build_client", lambda _cfg: client)
+    monkeypatch.setattr(main.utils, "get_peer_id", lambda e: e.id)
+    monkeypatch.setattr(main.utils, "get_display_name", lambda e: "me")
+
+    captured = {}
+
+    class RecordingLogger:
+        def __init__(self, **kw):
+            captured.update(kw)
+
+        def register(self):
+            captured["registered"] = True
+
+    monkeypatch.setattr(main, "MessageLogger", RecordingLogger)
+
+    result = await main.run_account("test", cfg, asyncio.Event())
+
+    assert captured["watch_senders"] == {-1001: {42, 43}, -1002: {99}}
+    assert result is True
+
+
 async def test_run_account_closes_storage_when_startup_fails(tmp_path, monkeypatch, caplog):
     """A failure after Storage() is constructed must still release the handle,
     and must be logged rather than propagated — one account's crash can't be

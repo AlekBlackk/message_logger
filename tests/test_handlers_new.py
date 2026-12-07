@@ -76,7 +76,7 @@ def make_config(tmp_path, **kw):
     return Config(**base)
 
 
-def make_logger(tmp_path, *, watch=None, ignore=None, **cfg_kw):
+def make_logger(tmp_path, *, watch=None, ignore=None, watch_senders=None, **cfg_kw):
     client = FakeClient()
     db = Storage(tmp_path / "db.sqlite")
     logger = MessageLogger(
@@ -86,6 +86,7 @@ def make_logger(tmp_path, *, watch=None, ignore=None, **cfg_kw):
         log_target_id=777,
         watch_ids=watch if watch is not None else set(),
         ignore_ids=ignore if ignore is not None else {777},
+        watch_senders=watch_senders,
     )
     return logger, client, db
 
@@ -737,4 +738,33 @@ async def test_custom_logger_is_used_for_internal_logging(tmp_path, caplog):
     with caplog.at_level("INFO", logger="acct.test1"):
         await logger.on_new_message(fake_event(media=object(), file=file))
     assert any(r.name == "acct.test1" for r in caplog.records)
+    db.close()
+
+
+async def test_filtered_chat_still_caches_other_sender_and_media(tmp_path):
+    file = types.SimpleNamespace(size=512, ext=".jpg", mime_type="image/jpeg")
+    logger, client, db = make_logger(
+        tmp_path, watch={-1001}, watch_senders={-1001: {100}}
+    )
+    await logger.on_new_message(
+        fake_event(chat_id=-1001, msg_id=5, sender_id=42, text="other", media=object(), file=file)
+    )
+    stored = db.find_message(-1001, 5)
+    assert stored is not None
+    assert stored.text == "other"
+    assert stored.media_path is not None
+    assert len(client.downloads) == 1
+    db.close()
+
+
+async def test_chat_action_suppressed_in_filtered_chat_but_reported_in_unfiltered(tmp_path):
+    logger, client, db = make_logger(tmp_path, watch_senders={-1001: {100}})
+    await logger.on_chat_action(fake_chat_action_event(chat_id=-1001, user_joined=True))
+    await logger.on_chat_action(fake_chat_action_event(chat_id=-1001, user_left=True))
+    assert client.sent == []
+
+    await logger.on_chat_action(fake_chat_action_event(chat_id=-1002, user_joined=True))
+    assert len(client.sent) == 1
+    assert "Bob" in client.sent[0][1]
+    assert "Вступление" in client.sent[0][1]
     db.close()

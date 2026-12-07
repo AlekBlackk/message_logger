@@ -355,3 +355,73 @@ async def test_reconcile_suppresses_multi_level_reply_chain(tmp_path):
     assert db.find_message(-1001, 3).deleted is True
     db.close()
 
+
+async def test_reconcile_filters_by_watch_senders(tmp_path):
+    logger, client, db = make_logger(
+        tmp_path, watch={-1001}, watch_senders={-1001: {100}}
+    )
+    seed(db, chat_id=-1001, msg_id=1, sender_id=42, text="other vanished")
+    seed(db, chat_id=-1001, msg_id=2, sender_id=100, text="target vanished")
+
+    requested = []
+
+    async def spy_get_messages(entity, ids=None):
+        requested.append((entity, list(ids)))
+        return [None for _ in ids]
+
+    client.get_messages = spy_get_messages
+
+    assert await logger.reconcile(NOW - 1) == 1
+    assert requested == [(-1001, [2])]
+    assert len(client.sent) == 1
+    assert "target vanished" in client.sent[0][1]
+    assert db.find_message(-1001, 1).deleted is False
+    assert db.find_message(-1001, 2).deleted is True
+    db.close()
+
+
+async def test_reconcile_chat_skips_sender_unwatched_during_pass(tmp_path):
+    logger, client, db = make_logger(tmp_path, watch={-1001})
+    seed(db, chat_id=-1001, msg_id=5, sender_id=100, text="first target")
+    seed(db, chat_id=-1001, msg_id=6, sender_id=42, text="second unwatched")
+    fetcher(client, present_ids=set())
+
+    original_send_message = client.send_message
+
+    async def narrowing_send_message(target, text, **kw):
+        result = await original_send_message(target, text, **kw)
+        logger.watch_senders[-1001] = {100}
+        return result
+
+    client.send_message = narrowing_send_message
+
+    assert await logger.reconcile_chat(-1001, NOW - 1, 10) == 1
+    assert len(client.sent) == 1
+    assert "first target" in client.sent[0][1]
+    assert db.find_message(-1001, 5).deleted is True
+    assert db.find_message(-1001, 6).deleted is False
+    db.close()
+
+
+async def test_reconcile_chat_stops_immediately_when_chat_unwatched_during_pass(tmp_path):
+    logger, client, db = make_logger(tmp_path, watch={-1001, -1002})
+    seed(db, chat_id=-1001, msg_id=5, sender_id=100, text="first")
+    seed(db, chat_id=-1001, msg_id=6, sender_id=100, text="second")
+    fetcher(client, present_ids=set())
+
+    original_send_message = client.send_message
+
+    async def unwatch_send_message(target, text, **kw):
+        result = await original_send_message(target, text, **kw)
+        logger.watch_ids.discard(-1001)
+        return result
+
+    client.send_message = unwatch_send_message
+
+    assert await logger.reconcile_chat(-1001, NOW - 1, 10) == 1
+    assert len(client.sent) == 1
+    assert "first" in client.sent[0][1]
+    assert db.find_message(-1001, 5).deleted is True
+    assert db.find_message(-1001, 6).deleted is False
+    db.close()
+

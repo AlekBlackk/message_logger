@@ -53,6 +53,7 @@ class MessageLogger:
         ignore_ids: set[int],
         log: logging.Logger | None = None,
         report_bot: ReportBot | None = None,
+        watch_senders: dict[int, set[int]] | None = None,
     ) -> None:
         self.client = client
         self.storage = storage
@@ -62,6 +63,9 @@ class MessageLogger:
         self.ignore_ids = ignore_ids
         self.log = log or logging.getLogger(__name__)
         self.report_bot = report_bot
+        self.watch_senders: dict[int, set[int]] = (
+            watch_senders if watch_senders is not None else {}
+        )
         # get_entity per message triggers FloodWait — keep names in memory instead
         self._names: dict[int, str] = {}
         self._titles: dict[int, str] = {}
@@ -105,6 +109,12 @@ class MessageLogger:
         if self.watch_ids and peer_id not in self.watch_ids:
             return False
         return True
+
+    def is_sender_tracked(self, chat_id: int, sender_id: int | None) -> bool:
+        allowed = self.watch_senders.get(chat_id)
+        if not allowed:
+            return True
+        return sender_id in allowed
 
     # --- name cache -------------------------------------------------------
 
@@ -560,6 +570,10 @@ class MessageLogger:
             if previous.text == new_text:
                 # Reactions and link-preview attachments also fire MessageEdited
                 return
+            if not self.is_sender_tracked(peer_id, previous.sender_id):
+                # Keep cached text fresh for reply previews without reporting the edit.
+                self.storage.update_text(peer_id, event.message.id, new_text)
+                return
             edit_date = getattr(event.message, "edit_date", None)
             edited_at = int((edit_date or event.message.date).timestamp())
             history = self.storage.get_edits(peer_id, event.message.id)
@@ -734,6 +748,12 @@ class MessageLogger:
         }
         reportable: list[StoredMessage] = []
         for stored in candidates:
+            if not self.is_sender_tracked(stored.chat_id, stored.sender_id):
+                # Untracked deletions stay undeleted in cache and off the report
+                # budget, but are still recorded so cascades onto tracked replies
+                # get suppressed.
+                self.record_deletion(stored.chat_id, stored.msg_id)
+                continue
             parent = (
                 by_id.get(stored.reply_to_msg_id)
                 if stored.reply_to_msg_id
@@ -777,6 +797,10 @@ class MessageLogger:
 
         for stored in reportable[:BATCH_REPORT_LIMIT]:
             try:
+                if not self.is_tracked(stored.chat_id) or not self.is_sender_tracked(
+                    stored.chat_id, stored.sender_id
+                ):
+                    continue
                 await self.report_deleted(stored, source="live")
             except Exception:
                 self.log.exception(
@@ -789,6 +813,8 @@ class MessageLogger:
             if chat_id is None or not self.is_tracked(chat_id):
                 return
             if not self.config.log_joins:
+                return
+            if self.watch_senders.get(chat_id):
                 return
             joined = event.user_joined or event.user_added
             left = event.user_left or event.user_kicked
@@ -870,7 +896,8 @@ class MessageLogger:
 
     async def reconcile_chat(self, chat_id: int, since_ts: int, budget: int) -> int:
         reported = 0
-        ids = self.storage.alive_ids(chat_id, since_ts)
+        allowed = self.watch_senders.get(chat_id)
+        ids = self.storage.alive_ids(chat_id, since_ts, sender_ids=allowed or None)
         reconciled_deleted: set[int] = set()
         for start in range(0, len(ids), RECONCILE_CHUNK):
             if reported >= budget:
@@ -889,6 +916,10 @@ class MessageLogger:
                     continue  # still there
                 stored = self.storage.find_message(chat_id, msg_id)
                 if stored is None or stored.deleted:
+                    continue
+                if not self.is_tracked(chat_id):
+                    return reported
+                if not self.is_sender_tracked(chat_id, stored.sender_id):
                     continue
                 if stored.reply_to_msg_id:
                     parent = self.storage.find_message(chat_id, stored.reply_to_msg_id)

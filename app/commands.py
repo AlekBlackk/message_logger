@@ -42,9 +42,10 @@ _PURGE_USAGE = (
 
 _HELP_TEXT = (
     "<b>Команды:</b>\n"
-    "/watch [@username|id] — начать следить за чатом "
-    "(или ответом на пересланное сообщение)\n"
-    "/unwatch [@username|id] — снять чат со слежения\n"
+    "/watch [@username|id] [@sender|id|self] — начать следить за чатом "
+    "или только за отправителем в нём (без аргументов — ответом на пересланное)\n"
+    "/unwatch [@username|id] [@sender|id|self] — снять чат со слежения "
+    "(или убрать отправителя из фильтра)\n"
     "/list — список отслеживаемых чатов\n"
     "/purge <дни|@chat> [дни] [confirm] — очистить сообщения из БД, "
     "подробности: /purge без аргументов\n"
@@ -136,39 +137,174 @@ class CommandHandler:
         entity = await self.client.get_entity(chat_id)
         return utils.get_peer_id(entity), entity
 
-    async def _watch(self, event, arg: str) -> None:
+    async def _resolve_sender(
+        self,
+        chat_id: int,
+        chat_label: str | None,
+        sender_arg: str,
+        *,
+        allow_existing: bool = False,
+    ) -> tuple[int, str]:
+        if sender_arg.lower() == "self":
+            return chat_id, chat_label or str(chat_id)
+        ref: int | str = int(sender_arg) if _is_int(sender_arg) else sender_arg
         try:
-            peer_id, entity = await self._resolve(event, arg)
-        except Exception as exc:
-            await self.logger.send_report(f"⚠️ /watch: {exc}")
+            entity = await self.client.get_entity(ref)
+        except Exception:
+            if not _is_int(sender_arg):
+                raise
+            raw_id = int(sender_arg)
+            if allow_existing and raw_id in self.logger.watch_senders.get(chat_id, ()):
+                for _, sid, label, _ in self.storage.list_watch_senders(chat_id):
+                    if sid == raw_id:
+                        return raw_id, label or str(raw_id)
+                return raw_id, str(raw_id)
+            found, cached_name = self.storage.find_cached_sender(chat_id, raw_id)
+            if found:
+                return raw_id, cached_name or str(raw_id)
+            raise
+        sender_id = utils.get_peer_id(entity)
+        return sender_id, utils.get_display_name(entity) or str(sender_id)
+
+    async def _watch(self, event, arg: str) -> None:
+        tokens = arg.split()
+        if len(tokens) > 2:
+            await self.logger.send_report(
+                "⚠️ /watch: формат — /watch [@chat|id] [@sender|id|self]"
+            )
             return
-        label = utils.get_display_name(entity) or None
-        self.logger.seed_chat_title(peer_id, label)
-        self.logger.seed_chat_username(peer_id, getattr(entity, "username", None))
-        self.storage.add_watch(peer_id, label, int(time.time()))
+
+        if len(tokens) <= 1:
+            try:
+                peer_id, entity = await self._resolve(
+                    event, tokens[0] if tokens else ""
+                )
+            except Exception as exc:
+                await self.logger.send_report(f"⚠️ /watch: {html.escape(str(exc))}")
+                return
+            label = utils.get_display_name(entity) or None
+            self.logger.seed_chat_title(peer_id, label)
+            self.logger.seed_chat_username(peer_id, getattr(entity, "username", None))
+            cleared = self.storage.clear_watch_senders(peer_id)
+            self.logger.watch_senders.pop(peer_id, None)
+            self.storage.add_watch(peer_id, label, int(time.time()))
+            self.logger.watch_ids.add(peer_id)
+            cached = await self.backfill_fn(
+                self.client, self.logger, self.config, peer_id
+            )
+            filter_note = (
+                "; фильтр по отправителям снят — теперь слежу за всеми"
+                if cleared > 0
+                else ""
+            )
+            await self.logger.send_report(
+                f"✅ теперь слежу за {html.escape(self.logger.chat_label(peer_id))} "
+                f"(<code>{peer_id}</code>), подтянуто {cached} сообщений из истории"
+                f"{filter_note}"
+            )
+            return
+
+        try:
+            peer_id, entity = await self._resolve(event, tokens[0])
+            chat_label = utils.get_display_name(entity) or None
+            self.logger.seed_chat_title(peer_id, chat_label)
+            self.logger.seed_chat_username(peer_id, getattr(entity, "username", None))
+            sender_id, sender_label = await self._resolve_sender(
+                peer_id, chat_label, tokens[1]
+            )
+        except Exception as exc:
+            await self.logger.send_report(f"⚠️ /watch: {html.escape(str(exc))}")
+            return
+
+        was_watched = peer_id in self.logger.watch_ids
+        now = int(time.time())
+        self.storage.add_watch(peer_id, chat_label, now)
         self.logger.watch_ids.add(peer_id)
-        cached = await self.backfill_fn(self.client, self.logger, self.config, peer_id)
+        self.storage.add_watch_sender(peer_id, sender_id, sender_label, now)
+        self.logger.watch_senders.setdefault(peer_id, set()).add(sender_id)
+        backfill_note = ""
+        if not was_watched:
+            cached = await self.backfill_fn(
+                self.client, self.logger, self.config, peer_id
+            )
+            backfill_note = f", подтянуто {cached} сообщений из истории"
         await self.logger.send_report(
-            f"✅ теперь слежу за {self.logger.chat_label(peer_id)} "
-            f"(<code>{peer_id}</code>), подтянуто {cached} сообщений из истории"
+            f"✅ теперь слежу в {html.escape(self.logger.chat_label(peer_id))} "
+            f"(<code>{peer_id}</code>) за {html.escape(sender_label)} "
+            f"(<code>{sender_id}</code>){backfill_note}"
         )
 
     async def _unwatch(self, event, arg: str) -> None:
-        try:
-            peer_id, entity = await self._resolve(event, arg)
-        except Exception as exc:
-            await self.logger.send_report(f"⚠️ /unwatch: {exc}")
+        tokens = arg.split()
+        if len(tokens) > 2:
+            await self.logger.send_report(
+                "⚠️ /unwatch: формат — /unwatch [@chat|id] [@sender|id|self]"
+            )
             return
-        label = self.logger.chat_label(peer_id)
-        if label == str(peer_id):
-            label = utils.get_display_name(entity) or label
-        self.storage.remove_watch(peer_id)
-        self.logger.watch_ids.discard(peer_id)
-        note = ""
-        if not self.logger.watch_ids:
-            note = " Список пуст — теперь слежу за всеми чатами."
+
+        if len(tokens) <= 1:
+            try:
+                peer_id, entity = await self._resolve(
+                    event, tokens[0] if tokens else ""
+                )
+            except Exception as exc:
+                await self.logger.send_report(f"⚠️ /unwatch: {html.escape(str(exc))}")
+                return
+            label = self.logger.chat_label(peer_id)
+            if label == str(peer_id):
+                label = utils.get_display_name(entity) or label
+            self.storage.remove_watch(peer_id)
+            self.logger.watch_ids.discard(peer_id)
+            self.logger.watch_senders.pop(peer_id, None)
+            note = ""
+            if not self.logger.watch_ids:
+                note = " Список пуст — теперь слежу за всеми чатами."
+            await self.logger.send_report(
+                f"❌ больше не слежу за {html.escape(label)} (<code>{peer_id}</code>).{note}"
+            )
+            return
+
+        try:
+            peer_id, entity = await self._resolve(event, tokens[0])
+            chat_label = utils.get_display_name(entity) or None
+            chat_display = self.logger.chat_label(peer_id)
+            if chat_display == str(peer_id):
+                chat_display = chat_label or chat_display
+            sender_id, sender_label = await self._resolve_sender(
+                peer_id, chat_label, tokens[1], allow_existing=True
+            )
+        except Exception as exc:
+            await self.logger.send_report(f"⚠️ /unwatch: {html.escape(str(exc))}")
+            return
+
+        removed = self.storage.remove_watch_sender(peer_id, sender_id)
+        if not removed:
+            await self.logger.send_report(
+                f"⚠️ {html.escape(sender_label)} (<code>{sender_id}</code>) "
+                f"не был в фильтре для {html.escape(chat_display)}."
+            )
+            return
+
+        senders = self.logger.watch_senders.get(peer_id)
+        if senders is not None:
+            senders.discard(sender_id)
+        if not senders:
+            self.logger.watch_senders.pop(peer_id, None)
+            self.storage.remove_watch(peer_id)
+            self.logger.watch_ids.discard(peer_id)
+            note = ""
+            if not self.logger.watch_ids:
+                note = " Список пуст — теперь слежу за всеми чатами."
+            await self.logger.send_report(
+                f"❌ {html.escape(sender_label)} (<code>{sender_id}</code>) убран из фильтра; "
+                f"больше не слежу за {html.escape(chat_display)} (<code>{peer_id}</code>).{note}"
+            )
+            return
+
         await self.logger.send_report(
-            f"❌ больше не слежу за {label} (<code>{peer_id}</code>).{note}"
+            f"❌ {html.escape(sender_label)} (<code>{sender_id}</code>) убран из фильтра "
+            f"для {html.escape(chat_display)} (<code>{peer_id}</code>), "
+            f"осталось в фильтре: {len(senders)}."
         )
 
     async def _purge(self, event, arg: str) -> None:
@@ -364,14 +500,24 @@ class CommandHandler:
         if not rows:
             await self.logger.send_report("Слежу за всеми чатами (список пуст).")
             return
+        senders_by_chat: dict[int, list[tuple[int, str | None]]] = {}
+        for chat_id, sender_id, s_label, _ in self.storage.list_watch_senders():
+            senders_by_chat.setdefault(chat_id, []).append((sender_id, s_label))
         account_tag = f" · {html.escape(self.account_label)}" if self.account_label else ""
         entries = []
         for chat_id, label, _added_at in rows:
             title = label or self.logger.chat_title(chat_id) or str(chat_id)
             username = self.logger.chat_username(chat_id)
             display = f"{title} (@{username})" if username else title
+            sender_filter = ""
+            if chat_id in senders_by_chat:
+                parts = [
+                    f"{html.escape(s_label or str(sid))} (<code>{sid}</code>)"
+                    for sid, s_label in senders_by_chat[chat_id]
+                ]
+                sender_filter = f" [только: {', '.join(parts)}]"
             entries.append(
-                f"— {html.escape(display)} (<code>{chat_id}</code>){account_tag}"
+                f"— {html.escape(display)} (<code>{chat_id}</code>){account_tag}{sender_filter}"
             )
         pages = self._paginate(entries)
         for i, page in enumerate(pages, start=1):

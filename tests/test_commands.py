@@ -2,7 +2,7 @@ import time
 import types
 
 import pytest
-from telethon.tl.types import Chat
+from telethon.tl.types import Chat, User
 
 from app.commands import CommandHandler
 from app.handlers import MessageLogger
@@ -21,13 +21,25 @@ def chat_entity(raw_id, title="Chat", username=None):
     return entity
 
 
+def user_entity(user_id, first_name="Alice", username=None):
+    return User(
+        id=user_id, is_self=False, contact=False, mutual_contact=False,
+        deleted=False, bot=False, bot_chat_history=False, bot_nochats=False,
+        verified=False, restricted=False, min=False, bot_inline_geo=False,
+        support=False, scam=False, apply_min_photo=False, fake=False,
+        first_name=first_name, last_name=None, username=username,
+    )
+
+
 class FakeClient:
     def __init__(self, entities=None):
         self.entities = entities or {}
         self.sent = []
         self.files = []
+        self.get_entity_calls = []
 
     async def get_entity(self, ref):
+        self.get_entity_calls.append(ref)
         return self.entities[ref]
 
     async def send_message(self, target, text, **kw):
@@ -654,4 +666,266 @@ async def test_reports_use_bot_transport_without_sending_to_saved_messages(tmp_p
     send.assert_awaited_once_with("Отчёт", parse_mode="html", link_preview=False)
     assert client.sent == []
     assert db.report_message_ids() == []
+    db.close()
+
+
+async def test_help_mentions_sender_filter_for_watch_and_unwatch(tmp_path):
+    handler, client, db, _calls = make_handler(tmp_path)
+    await handler.on_command(FakeEvent("/help"))
+    text = client.sent[-1][1]
+    assert "[@sender|id|self]" in text
+    db.close()
+
+
+async def test_watch_with_sender_adds_chat_sender_and_backfills(tmp_path):
+    handler, client, db, calls = make_handler(
+        tmp_path,
+        entities={
+            "@group": chat_entity(1001, "Group"),
+            "@user": user_entity(42, "Alice", "user"),
+        },
+    )
+    await handler.on_command(FakeEvent("/watch @group @user"))
+    assert [r[0] for r in db.list_watch()] == [-1001]
+    assert -1001 in handler.logger.watch_ids
+    senders = db.list_watch_senders(-1001)
+    assert len(senders) == 1
+    assert senders[0][1] == 42
+    assert senders[0][2] == "Alice"
+    assert handler.logger.watch_senders == {-1001: {42}}
+    assert calls == [-1001]
+    assert "Group" in client.sent[-1][1]
+    assert "Alice" in client.sent[-1][1]
+    assert "42" in client.sent[-1][1]
+    db.close()
+
+
+async def test_watch_with_self_uses_chat_id_without_second_get_entity(tmp_path):
+    handler, client, db, calls = make_handler(
+        tmp_path,
+        entities={"@group": chat_entity(1001, "Channel")},
+    )
+    await handler.on_command(FakeEvent("/watch @group self"))
+    assert client.get_entity_calls == ["@group"]
+    senders = db.list_watch_senders(-1001)
+    assert len(senders) == 1
+    assert senders[0][1] == -1001
+    assert senders[0][2] == "Channel"
+    assert handler.logger.watch_senders == {-1001: {-1001}}
+    assert calls == [-1001]
+    db.close()
+
+
+async def test_watch_second_sender_does_not_re_backfill(tmp_path):
+    handler, client, db, calls = make_handler(
+        tmp_path,
+        entities={
+            "@group": chat_entity(1001, "Group"),
+            "@user1": user_entity(42, "Alice"),
+            "@user2": user_entity(43, "Bob"),
+        },
+    )
+    await handler.on_command(FakeEvent("/watch @group @user1"))
+    await handler.on_command(FakeEvent("/watch @group @user2"))
+    assert calls == [-1001]
+    assert handler.logger.watch_senders == {-1001: {42, 43}}
+    assert [s[1] for s in db.list_watch_senders(-1001)] == [42, 43]
+    assert "подтянуто" not in client.sent[-1][1]
+    db.close()
+
+
+async def test_watch_sender_id_falls_back_to_cached_messages(tmp_path):
+    handler, client, db, calls = make_handler(
+        tmp_path,
+        entities={"@group": chat_entity(1001, "Group")},
+    )
+    db.save_message(
+        make_msg(chat_id=-1001, msg_id=1, date=100, sender_id=12345, sender_name="Cached User")
+    )
+    await handler.on_command(FakeEvent("/watch @group 12345"))
+    assert handler.logger.watch_senders == {-1001: {12345}}
+    senders = db.list_watch_senders(-1001)
+    assert senders[0][1] == 12345
+    assert senders[0][2] == "Cached User"
+    assert calls == [-1001]
+    db.close()
+
+
+async def test_watch_sender_id_missing_everywhere_reports_error(tmp_path):
+    handler, client, db, calls = make_handler(
+        tmp_path,
+        entities={"@group": chat_entity(1001, "Group")},
+    )
+    await handler.on_command(FakeEvent("/watch @group 99999"))
+    assert db.list_watch() == []
+    assert db.list_watch_senders() == []
+    assert -1001 not in handler.logger.watch_ids
+    assert calls == []
+    assert "⚠️" in client.sent[-1][1]
+    db.close()
+
+
+async def test_watch_one_arg_clears_existing_sender_filter(tmp_path):
+    handler, client, db, calls = make_handler(
+        tmp_path,
+        entities={
+            "@group": chat_entity(1001, "Group"),
+            "@user": user_entity(42, "Alice"),
+        },
+    )
+    await handler.on_command(FakeEvent("/watch @group @user"))
+    assert handler.logger.watch_senders == {-1001: {42}}
+
+    await handler.on_command(FakeEvent("/watch @group"))
+    assert db.list_watch_senders(-1001) == []
+    assert -1001 not in handler.logger.watch_senders
+    assert -1001 in handler.logger.watch_ids
+    assert "фильтр" in client.sent[-1][1].lower()
+    db.close()
+
+
+async def test_unwatch_one_of_two_senders_keeps_chat(tmp_path):
+    handler, client, db, _calls = make_handler(
+        tmp_path,
+        entities={
+            "@group": chat_entity(1001, "Group"),
+            "@user1": user_entity(42, "Alice"),
+            "@user2": user_entity(43, "Bob"),
+        },
+    )
+    await handler.on_command(FakeEvent("/watch @group @user1"))
+    await handler.on_command(FakeEvent("/watch @group @user2"))
+    await handler.on_command(FakeEvent("/unwatch @group @user1"))
+
+    assert -1001 in handler.logger.watch_ids
+    assert len(db.list_watch()) == 1
+    assert handler.logger.watch_senders == {-1001: {43}}
+    assert [s[1] for s in db.list_watch_senders(-1001)] == [43]
+    assert "Alice" in client.sent[-1][1]
+    assert "1" in client.sent[-1][1]
+    db.close()
+
+
+async def test_unwatch_last_sender_removes_chat_and_notes_empty(tmp_path):
+    handler, client, db, _calls = make_handler(
+        tmp_path,
+        entities={
+            "@group": chat_entity(1001, "Group"),
+            "@user": user_entity(42, "Alice"),
+        },
+    )
+    await handler.on_command(FakeEvent("/watch @group @user"))
+    await handler.on_command(FakeEvent("/unwatch @group @user"))
+
+    assert db.list_watch() == []
+    assert db.list_watch_senders() == []
+    assert -1001 not in handler.logger.watch_ids
+    assert -1001 not in handler.logger.watch_senders
+    assert "всеми" in client.sent[-1][1]
+    db.close()
+
+
+async def test_unwatch_last_self_sender_removes_chat(tmp_path):
+    handler, client, db, _calls = make_handler(
+        tmp_path,
+        entities={
+            "@ch": chat_entity(1001, "Channel"),
+            "@other": chat_entity(1002, "Other"),
+        },
+    )
+    await handler.on_command(FakeEvent("/watch @other"))
+    await handler.on_command(FakeEvent("/watch @ch self"))
+    assert -1001 in handler.logger.watch_ids
+    assert handler.logger.watch_senders == {-1001: {-1001}}
+
+    await handler.on_command(FakeEvent("/unwatch @ch self"))
+
+    assert [r[0] for r in db.list_watch()] == [-1002]
+    assert -1001 not in handler.logger.watch_ids
+    assert -1001 not in handler.logger.watch_senders
+    assert "всеми" not in client.sent[-1][1]
+    db.close()
+
+
+async def test_unwatch_sender_not_in_filter_warns_and_keeps_chat(tmp_path):
+    handler, client, db, _calls = make_handler(
+        tmp_path,
+        entities={
+            "@group": chat_entity(1001, "Group"),
+            "@user": user_entity(42, "Alice"),
+            "@other": user_entity(99, "Stranger"),
+        },
+    )
+    await handler.on_command(FakeEvent("/watch @group @user"))
+    await handler.on_command(FakeEvent("/unwatch @group @other"))
+
+    assert -1001 in handler.logger.watch_ids
+    assert handler.logger.watch_senders == {-1001: {42}}
+    assert "⚠️" in client.sent[-1][1]
+    assert "не был в фильтре" in client.sent[-1][1]
+    db.close()
+
+
+async def test_unwatch_sender_id_falls_back_to_existing_watch_senders(tmp_path):
+    handler, client, db, _calls = make_handler(
+        tmp_path,
+        entities={"@group": chat_entity(1001, "Group")},
+        watch={-1001},
+    )
+    db.add_watch(-1001, "Group", 1000)
+    db.add_watch_sender(-1001, 12345, "Ghost User", 1000)
+    handler.logger.watch_senders[-1001] = {12345}
+
+    await handler.on_command(FakeEvent("/unwatch @group 12345"))
+    assert db.list_watch() == []
+    assert db.list_watch_senders() == []
+    assert -1001 not in handler.logger.watch_senders
+    assert "Ghost User" in client.sent[-1][1]
+    db.close()
+
+
+async def test_unwatch_one_arg_removes_chat_and_clears_watch_senders(tmp_path):
+    handler, client, db, _calls = make_handler(
+        tmp_path,
+        entities={
+            "@group": chat_entity(1001, "Group"),
+            "@user": user_entity(42, "Alice"),
+        },
+    )
+    await handler.on_command(FakeEvent("/watch @group @user"))
+    assert handler.logger.watch_senders == {-1001: {42}}
+    await handler.on_command(FakeEvent("/unwatch @group"))
+
+    assert db.list_watch() == []
+    assert db.list_watch_senders() == []
+    assert -1001 not in handler.logger.watch_ids
+    assert -1001 not in handler.logger.watch_senders
+    db.close()
+
+
+@pytest.mark.parametrize("cmd", ["/watch @a @b @c", "/unwatch @a @b @c"])
+async def test_too_many_args_reports_format_error(tmp_path, cmd):
+    handler, client, db, calls = make_handler(tmp_path)
+    await handler.on_command(FakeEvent(cmd))
+    assert "⚠️" in client.sent[-1][1]
+    assert "формат" in client.sent[-1][1]
+    assert calls == []
+    db.close()
+
+
+async def test_list_shows_sender_filter_only_for_filtered_chats(tmp_path):
+    handler, client, db, _calls = make_handler(tmp_path)
+    db.add_watch(-1001, "Filtered <Chat>", 1000)
+    db.add_watch(-1002, "Plain Chat", 1001)
+    db.add_watch_sender(-1001, 42, "Alice <A>", 1000)
+    db.add_watch_sender(-1001, 43, None, 1001)
+
+    await handler.on_command(FakeEvent("/list"))
+    lines = client.sent[-1][1].splitlines()
+    filtered_line = next(line for line in lines if "-1001" in line)
+    plain_line = next(line for line in lines if "-1002" in line)
+
+    assert " [только: Alice &lt;A&gt; (<code>42</code>), 43 (<code>43</code>)]" in filtered_line
+    assert "[только:" not in plain_line
+    assert plain_line == "— Plain Chat (<code>-1002</code>)"
     db.close()

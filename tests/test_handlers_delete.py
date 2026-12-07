@@ -1437,3 +1437,179 @@ async def test_live_and_reconcile_send_only_one_report(tmp_path):
     assert await asyncio.gather(live, reconcile) == [True, False]
     assert len(client.sent) == 1
     db.close()
+
+async def test_filtered_chat_reports_tracked_and_anon_admin_with_other_reply_context(tmp_path):
+    parent_media = tmp_path / "parent.jpg"
+    parent_media.write_bytes(b"parent")
+    logger, client, db = make_logger(tmp_path, watch_senders={-1001: {100, -1001}})
+    seed(
+        db,
+        chat_id=-1001,
+        msg_id=1,
+        is_channel=True,
+        sender_id=42,
+        sender_name="Alice",
+        text="other parent text",
+        media_path=str(parent_media),
+        media_type="фото",
+    )
+    seed(
+        db,
+        chat_id=-1001,
+        msg_id=2,
+        is_channel=True,
+        sender_id=100,
+        sender_name="Target",
+        text="target reply",
+        reply_to_msg_id=1,
+        date=1700000001,
+    )
+    seed(
+        db,
+        chat_id=-1001,
+        msg_id=3,
+        is_channel=True,
+        sender_id=-1001,
+        sender_name="My Chat",
+        text="anon reply",
+        reply_to_msg_id=1,
+        date=1700000002,
+    )
+
+    await logger.on_message_deleted(delete_event([2, 3], chat_id=-1001))
+
+    assert len(client.sent) == 2
+    assert len(client.files) == 2
+    for sent_entry in client.sent:
+        assert "В ответ на" in sent_entry[1]
+        assert "other parent text" in sent_entry[1]
+    assert all(f[1] == str(parent_media) for f in client.files)
+    assert db.find_message(-1001, 2).deleted is True
+    assert db.find_message(-1001, 3).deleted is True
+    assert db.find_message(-1001, 1).deleted is False
+    db.close()
+
+
+async def test_filtered_chat_ignores_untracked_sender_deletion(tmp_path):
+    logger, client, db = make_logger(tmp_path, watch_senders={-1001: {100}})
+    seed(db, chat_id=-1001, msg_id=5, is_channel=True, sender_id=42, text="other")
+    await logger.on_message_deleted(delete_event([5], chat_id=-1001))
+    assert client.sent == []
+    assert client.files == []
+    assert db.find_message(-1001, 5).deleted is False
+    db.close()
+
+
+async def test_filtered_chat_cascade_suppresses_tracked_reply_same_batch(tmp_path):
+    logger, client, db = make_logger(tmp_path, watch_senders={-1001: {100}})
+    seed(db, chat_id=-1001, msg_id=1, is_channel=True, sender_id=42, text="other post")
+    seed(
+        db,
+        chat_id=-1001,
+        msg_id=2,
+        is_channel=True,
+        sender_id=100,
+        text="target reply",
+        reply_to_msg_id=1,
+    )
+    await logger.on_message_deleted(delete_event([1, 2], chat_id=-1001))
+    assert client.sent == []
+    assert db.find_message(-1001, 1).deleted is False
+    assert db.find_message(-1001, 2).deleted is True
+    db.close()
+
+
+async def test_filtered_chat_cascade_suppresses_tracked_reply_consecutive_batches(tmp_path):
+    logger, client, db = make_logger(tmp_path, watch_senders={-1001: {100}})
+    seed(db, chat_id=-1001, msg_id=1, is_channel=True, sender_id=42, text="other post")
+    seed(
+        db,
+        chat_id=-1001,
+        msg_id=2,
+        is_channel=True,
+        sender_id=100,
+        text="target reply",
+        reply_to_msg_id=1,
+    )
+    await logger.on_message_deleted(delete_event([1], chat_id=-1001))
+    await logger.on_message_deleted(delete_event([2], chat_id=-1001))
+    assert client.sent == []
+    assert db.find_message(-1001, 1).deleted is False
+    assert db.find_message(-1001, 2).deleted is True
+    db.close()
+
+
+async def test_filtered_chat_untracked_deletions_do_not_consume_batch_limit(tmp_path):
+    logger, client, db = make_logger(tmp_path, watch_senders={-1001: {100}})
+    for i in range(1, 13):
+        seed(
+            db,
+            chat_id=-1001,
+            msg_id=i,
+            is_channel=True,
+            sender_id=42,
+            text=f"other{i}",
+            date=2000 + i,
+        )
+    seed(
+        db,
+        chat_id=-1001,
+        msg_id=13,
+        is_channel=True,
+        sender_id=100,
+        text="target msg",
+        date=1000,
+    )
+    await logger.on_message_deleted(delete_event(list(range(1, 14)), chat_id=-1001))
+    assert len(client.sent) == 1
+    assert "target msg" in client.sent[0][1]
+    assert db.find_message(-1001, 13).deleted is True
+    for i in range(1, 13):
+        assert db.find_message(-1001, i).deleted is False
+    db.close()
+
+
+async def test_batch_deletion_respects_concurrent_watch_senders_change(tmp_path):
+    logger, client, db = make_logger(tmp_path)
+    seed(db, chat_id=-1001, msg_id=1, is_channel=True, sender_id=42, text="older other", date=1000)
+    seed(db, chat_id=-1001, msg_id=2, is_channel=True, sender_id=100, text="newer target", date=2000)
+
+    original_send_message = client.send_message
+
+    async def narrowing_send_message(target, text, **kw):
+        result = await original_send_message(target, text, **kw)
+        logger.watch_senders[-1001] = {100}
+        return result
+
+    client.send_message = narrowing_send_message
+
+    await logger.on_message_deleted(delete_event([1, 2], chat_id=-1001))
+
+    assert len(client.sent) == 1
+    assert "newer target" in client.sent[0][1]
+    assert db.find_message(-1001, 2).deleted is True
+    assert db.find_message(-1001, 1).deleted is False
+    db.close()
+
+
+async def test_batch_deletion_respects_concurrent_chat_unwatch(tmp_path):
+    logger, client, db = make_logger(tmp_path, watch={-1001, -1002})
+    seed(db, chat_id=-1001, msg_id=1, is_channel=True, sender_id=42, text="older", date=1000)
+    seed(db, chat_id=-1001, msg_id=2, is_channel=True, sender_id=42, text="newer", date=2000)
+
+    original_send_message = client.send_message
+
+    async def unwatch_send_message(target, text, **kw):
+        result = await original_send_message(target, text, **kw)
+        logger.watch_ids.discard(-1001)
+        return result
+
+    client.send_message = unwatch_send_message
+
+    await logger.on_message_deleted(delete_event([1, 2], chat_id=-1001))
+
+    assert len(client.sent) == 1
+    assert "newer" in client.sent[0][1]
+    assert db.find_message(-1001, 2).deleted is True
+    assert db.find_message(-1001, 1).deleted is False
+    db.close()
