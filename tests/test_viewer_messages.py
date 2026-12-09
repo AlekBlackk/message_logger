@@ -47,3 +47,43 @@ def test_page_loads_only_its_messages_and_batches_edits(
             for n, date in [(1, 3), (0, 4), (2, 4)] if msg % 2
         ]
     assert len(statements) == query_count
+
+
+def test_messages_returns_deleted_at_and_handles_legacy_schema(tmp_path: Path) -> None:
+    path = tmp_path / "journal.db"
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executescript(SCHEMA)
+        db.execute(
+            "INSERT INTO messages(chat_id, msg_id, date, deleted, deleted_at) "
+            "VALUES (1, 10, 1700000000, 1, 1700000500)"
+        )
+    handler = object.__new__(ViewerHandler)
+    handler.databases = {"journal": path}
+    handler._json = Mock()
+    handler._messages({"db": ["journal"], "kind": ["deleted"]})
+    item = handler._json.call_args.args[0]["items"][0]
+    assert item["deleted"] is True
+    assert item["deleted_at"] == 1700000500
+
+    legacy = tmp_path / "legacy.db"
+    with closing(sqlite3.connect(legacy)) as db, db:
+        db.execute(
+            "CREATE TABLE messages ("
+            "chat_id INTEGER NOT NULL, msg_id INTEGER NOT NULL, "
+            "chat_title TEXT, sender_id INTEGER, sender_name TEXT, "
+            "text TEXT, media_path TEXT, media_type TEXT, "
+            "date INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0, "
+            "PRIMARY KEY (chat_id, msg_id))"
+        )
+        db.execute(
+            "CREATE TABLE edits (chat_id INTEGER, msg_id INTEGER, old_text TEXT, new_text TEXT, date INTEGER)"
+        )
+        db.execute(
+            "INSERT INTO messages(chat_id, msg_id, date, deleted) VALUES (1, 11, 1700000000, 1)"
+        )
+    handler.databases = {"legacy": legacy}
+    handler._json = Mock()
+    handler._messages({"db": ["legacy"], "kind": ["deleted"]})
+    legacy_item = handler._json.call_args.args[0]["items"][0]
+    assert legacy_item["deleted"] is True
+    assert legacy_item["deleted_at"] is None

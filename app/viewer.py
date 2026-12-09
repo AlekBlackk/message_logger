@@ -136,8 +136,9 @@ a.name:hover, .link:hover { text-decoration: underline }
 .media audio { max-width: 100% }
 .media a, .link { color: var(--accent) }
 .edits { margin-top: 8px; padding: 7px 11px; background: var(--field); border-left: 3px solid var(--edit); border-radius: 2px 8px 8px 2px; font-size: 14px }
+.edits .edit-date { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums }
 .edits .old { color: var(--muted); text-decoration: line-through }
-.edits .new + .old { margin-top: 6px }
+.edits .new + .edit-date, .edits .new + .old { margin-top: 8px }
 .end { text-align: center; color: var(--muted); padding: 24px 0 }
 #top { position: fixed; right: 16px; bottom: 16px; z-index: 6; border-radius: 20px }
 @media (max-width: 700px) {
@@ -199,6 +200,7 @@ const state = {db: "", chat: "", sender: "", media: "", kind: "all", q: "", from
 const picked = new Map();
 let deleting = false;
 const fmtTime = ts => new Date(ts * 1000).toLocaleTimeString("ru-RU", {hour: "2-digit", minute: "2-digit", second: "2-digit"});
+const fmtDateTime = ts => new Date(ts * 1000).toLocaleString("ru-RU", {day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit"});
 const fmtDay = ts => new Date(ts * 1000).toLocaleDateString("ru-RU", {weekday: "long", day: "numeric", month: "long", year: "numeric"});
 const dayKey = ts => new Date(ts * 1000).toDateString();
 const isoDay = d => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
@@ -318,9 +320,15 @@ function card(m) {
     meta.append(uid);
   }
   const status = el("span", "status");
-  status.append(el("span", "", fmtTime(m.date)));
-  if (m.deleted) status.append(el("span", "badge del", "Удалено"));
-  if (m.edits.length) status.append(el("span", "badge edit", "Изменено ×" + m.edits.length));
+  const sent = el("span", "", fmtTime(m.date));
+  sent.title = "Отправлено: " + fmtDateTime(m.date);
+  status.append(sent);
+  if (m.deleted) status.append(el("span", "badge del", m.deleted_at ? "Удалено · " + fmtDateTime(m.deleted_at) : "Удалено"));
+  if (m.edits.length) {
+    const lastEdit = m.edits[m.edits.length - 1];
+    const base = "Изменено ×" + m.edits.length;
+    status.append(el("span", "badge edit", lastEdit.date ? base + " · " + fmtDateTime(lastEdit.date) : base));
+  }
   meta.append(el("span", "", "в " + (m.chat_title || "—")), status);
   c.append(avatar(m), body);
   body.append(meta);
@@ -346,7 +354,10 @@ function card(m) {
   if (media) body.append(media);
   if (m.edits.length) {
     const box = el("div", "edits");
-    for (const e of m.edits) box.append(el("div", "old", e.old_text || "—"), el("div", "new", e.new_text || "—"));
+    for (const e of m.edits) {
+      if (e.date) box.append(el("div", "edit-date", fmtDateTime(e.date)));
+      box.append(el("div", "old", e.old_text || "—"), el("div", "new", e.new_text || "—"));
+    }
     body.append(box);
   }
   return c;
@@ -863,7 +874,9 @@ class ViewerHandler(BaseHTTPRequestHandler):
             "text": row["text"], "media_type": row["media_type"],
             "media_url": media_url, "media_mime": media_mime, "preview_url": preview_url,
             "date": row["date"],
-            "deleted": bool(row["deleted"]), "edits": edits,
+            "deleted": bool(row["deleted"]),
+            "deleted_at": row["deleted_at"] if "deleted_at" in row.keys() else None,
+            "edits": edits,
         }
 
     @staticmethod

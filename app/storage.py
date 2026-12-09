@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import time
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,6 +22,7 @@ CREATE TABLE IF NOT EXISTS messages (
     media_type      TEXT,
     date            INTEGER NOT NULL,
     deleted         INTEGER NOT NULL DEFAULT 0,
+    deleted_at      INTEGER,
     media_size      INTEGER,
     reply_to_msg_id INTEGER,
     sender_username TEXT,
@@ -60,7 +62,7 @@ CREATE TABLE IF NOT EXISTS report_messages (
 
 _COLUMNS = (
     "chat_id, msg_id, is_channel, chat_title, sender_id, sender_name, "
-    "text, media_path, media_type, date, deleted, media_size, reply_to_msg_id, sender_username"
+    "text, media_path, media_type, date, deleted, deleted_at, media_size, reply_to_msg_id, sender_username"
 )
 
 
@@ -77,6 +79,7 @@ class StoredMessage:
     media_type: str | None
     date: int
     deleted: bool = False
+    deleted_at: int | None = None
     media_size: int | None = None
     reply_to_msg_id: int | None = None
     sender_username: str | None = None
@@ -107,6 +110,8 @@ class Storage:
             self.conn.execute("ALTER TABLE messages ADD COLUMN reply_to_msg_id INTEGER")
         if "sender_username" not in cols:
             self.conn.execute("ALTER TABLE messages ADD COLUMN sender_username TEXT")
+        if "deleted_at" not in cols:
+            self.conn.execute("ALTER TABLE messages ADD COLUMN deleted_at INTEGER")
         report_cols = {
             row["name"] for row in self.conn.execute("PRAGMA table_info(report_messages)")
         }
@@ -138,7 +143,7 @@ class Storage:
         suffix = self._UPSERT_SUFFIX if overwrite else "ON CONFLICT DO NOTHING"
         self.conn.execute(
             f"INSERT INTO messages ({_COLUMNS}) "
-            f"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) {suffix}",
+            f"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) {suffix}",
             (
                 msg.chat_id,
                 msg.msg_id,
@@ -151,6 +156,7 @@ class Storage:
                 msg.media_type,
                 msg.date,
                 int(msg.deleted),
+                msg.deleted_at,
                 msg.media_size,
                 msg.reply_to_msg_id,
                 msg.sender_username,
@@ -180,10 +186,14 @@ class Storage:
             ).fetchone()
         return self._to_message(row)
 
-    def mark_deleted(self, chat_id: int, msg_id: int) -> None:
+    def mark_deleted(
+        self, chat_id: int, msg_id: int, deleted_at: int | None = None
+    ) -> None:
+        ts = int(time.time()) if deleted_at is None else deleted_at
         self.conn.execute(
-            "UPDATE messages SET deleted = 1 WHERE chat_id = ? AND msg_id = ?",
-            (chat_id, msg_id),
+            "UPDATE messages SET deleted = 1, deleted_at = COALESCE(deleted_at, ?) "
+            "WHERE chat_id = ? AND msg_id = ?",
+            (ts, chat_id, msg_id),
         )
         self.conn.commit()
 
@@ -592,6 +602,7 @@ class Storage:
             media_type=row["media_type"],
             date=row["date"],
             deleted=bool(row["deleted"]),
+            deleted_at=row["deleted_at"],
             media_size=row["media_size"],
             reply_to_msg_id=row["reply_to_msg_id"],
             sender_username=row["sender_username"],

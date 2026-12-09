@@ -105,7 +105,46 @@ def test_mark_deleted(tmp_path):
     db = open_db(tmp_path)
     db.save_message(make_msg())
     db.mark_deleted(-1001, 10)
-    assert db.find_message(-1001, 10).deleted is True
+    got = db.find_message(-1001, 10)
+    assert got.deleted is True
+    assert isinstance(got.deleted_at, int)
+    assert got.deleted_at > 0
+    db.close()
+
+
+def test_mark_deleted_preserves_first_deleted_at(tmp_path):
+    db = open_db(tmp_path)
+    db.save_message(make_msg())
+    db.mark_deleted(-1001, 10, deleted_at=1700000100)
+    db.mark_deleted(-1001, 10, deleted_at=1700000999)
+    got = db.find_message(-1001, 10)
+    assert got.deleted is True
+    assert got.deleted_at == 1700000100
+    db.close()
+
+
+def test_migrate_adds_deleted_at_column(tmp_path):
+    db_path = tmp_path / "legacy.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "CREATE TABLE messages ("
+        "chat_id INTEGER NOT NULL, msg_id INTEGER NOT NULL, "
+        "is_channel INTEGER NOT NULL DEFAULT 0, chat_title TEXT, "
+        "sender_id INTEGER, sender_name TEXT, text TEXT, "
+        "media_path TEXT, media_type TEXT, date INTEGER NOT NULL, "
+        "deleted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (chat_id, msg_id))"
+    )
+    conn.execute(
+        "INSERT INTO messages (chat_id, msg_id, date, deleted) VALUES (-1001, 7, 1000, 1)"
+    )
+    conn.commit()
+    conn.close()
+
+    db = Storage(db_path)
+    got = db.find_message(-1001, 7)
+    assert got is not None
+    assert got.deleted is True
+    assert got.deleted_at is None
     db.close()
 
 
