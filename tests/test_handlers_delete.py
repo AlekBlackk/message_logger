@@ -1642,3 +1642,56 @@ async def test_batch_deletion_respects_concurrent_chat_unwatch(tmp_path):
     assert db.find_message(-1001, 2).deleted is True
     assert db.find_message(-1001, 1).deleted is False
     db.close()
+
+
+async def test_deletion_report_uses_stored_sender_username_after_restart(tmp_path):
+    logger, client, db = make_logger(tmp_path)
+    db.save_message(
+        StoredMessage(
+            chat_id=-1001,
+            msg_id=50,
+            is_channel=True,
+            chat_title="Channel",
+            sender_id=-1001,
+            sender_name="Channel",
+            sender_username="my_channel",
+            text="post",
+            media_path=None,
+            media_type=None,
+            date=1700000000,
+        )
+    )
+    await logger.on_message_deleted(delete_event([50], chat_id=-1001))
+    assert len(client.sent) == 1
+    assert 'href="https://t.me/my_channel"' in client.sent[0][1]
+    db.close()
+
+
+async def test_report_bot_error_includes_api_description():
+    from app.report_bot import ReportBotError
+
+    class FakeResponse:
+        async def json(self):
+            return {
+                "ok": False,
+                "error_code": 400,
+                "description": "Bad Request: can't parse entities: invalid user_id",
+            }
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+    bot = ReportBot("123456:SECRET_TOKEN_VALUE", 999)
+    bot._session.post = lambda *a, **kw: FakeResponse()
+    try:
+        with pytest.raises(ReportBotError) as exc_info:
+            await bot.send_message("hello")
+        msg = str(exc_info.value)
+        assert "400" in msg
+        assert "invalid user_id" in msg
+        assert "SECRET_TOKEN_VALUE" not in msg
+    finally:
+        await bot.close()

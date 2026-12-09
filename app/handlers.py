@@ -593,7 +593,7 @@ class MessageLogger:
                         previous.text,
                         new_text,
                         self.chat_username(peer_id),
-                        self.sender_username(previous.sender_id),
+                        self.sender_username(previous.sender_id) or previous.sender_username,
                         reply_preview=self.reply_preview(peer_id, previous.reply_to_msg_id),
                     )
                 )
@@ -675,7 +675,7 @@ class MessageLogger:
             reports.format_deleted(
                 stored,
                 self.chat_username(stored.chat_id),
-                self.sender_username(stored.sender_id),
+                self.sender_username(stored.sender_id) or stored.sender_username,
                 reply_preview=self.reply_preview(stored.chat_id, stored.reply_to_msg_id),
             ),
             media_path=stored.media_path,

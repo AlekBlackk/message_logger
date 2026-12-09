@@ -43,7 +43,8 @@ class ReportBot:
         if payload.get("ok"):
             return payload["result"]
         code = payload.get("error_code")
-        description = str(payload.get("description", "")).lower()
+        raw_description = str(payload.get("description", "")).strip()
+        description = raw_description.lower()
         if code == 429:
             retry = payload.get("parameters", {}).get("retry_after", 1)
             raise FloodWaitError(request=None, capture=retry)
@@ -51,7 +52,8 @@ class ReportBot:
             raise MediaCaptionTooLongError(request=None)
         if method == "sendPhoto" and code == 400:
             raise PhotoInvalidDimensionsError(request=None)
-        raise ReportBotError(f"{method}: Telegram Bot API вернул ошибку {code}")
+        detail = f": {raw_description}" if raw_description else ""
+        raise ReportBotError(f"{method}: Telegram Bot API вернул ошибку {code}{detail}")
 
     async def verify(self) -> int:
         bot = await self._request("getMe", {})

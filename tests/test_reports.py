@@ -239,3 +239,30 @@ def test_format_reply_media_caption():
         == "↩️ В ответ на фото от &lt;b&gt;Alice&lt;/b&gt;"
     )
 
+
+def test_format_deleted_negative_sender_id_without_username_has_no_user_link():
+    out = format_deleted(
+        make_msg(sender_id=-1001234567890, sender_name="My Channel"),
+        sender_username=None,
+    )
+    assert "tg://user?id=" not in out
+    assert "<b>Автор:</b> My Channel (<code>-1001234567890</code>)" in out
+
+
+def test_format_deleted_negative_sender_id_with_username_uses_tme_link():
+    out = format_deleted(
+        make_msg(sender_id=-1001234567890, sender_name="My Channel"),
+        sender_username="mychannel",
+    )
+    assert 'href="https://t.me/mychannel"' in out
+    assert "tg://user?id=" not in out
+
+
+def test_format_deleted_positive_sender_id_without_username_uses_tg_user_link():
+    out = format_deleted(
+        make_msg(sender_id=42, sender_name="Alice"),
+        sender_username=None,
+    )
+    assert 'href="tg://user?id=42"' in out
+
+

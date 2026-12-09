@@ -31,7 +31,9 @@ def _mention(name: str | None, entity_id: int | None, username: str | None) -> s
     esc_name = _esc(name, "неизвестен")
     if username:
         return f'<a href="https://t.me/{html.escape(username)}">{esc_name}</a>'
-    if entity_id is not None:
+    # tg://user?id= is only valid for positive user IDs; Telegram Bot API
+    # rejects negative channel/supergroup IDs (-100...) with 400 Bad Request.
+    if entity_id is not None and entity_id > 0:
         return f'<a href="tg://user?id={entity_id}">{esc_name}</a>'
     return esc_name
 
