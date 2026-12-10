@@ -4,10 +4,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from app.handlers import MessageLogger
 from app.report_bot import ReportBot
 from telethon.errors import MediaCaptionTooLongError
 from app.storage import StoredMessage
-from tests.test_handlers_new import make_logger
+from tests.test_handlers_new import fake_event, make_logger
 
 pytestmark = pytest.mark.asyncio
 
@@ -1821,5 +1822,44 @@ async def test_deletion_when_full_channel_lookup_fails_still_reports_without_bad
     assert len(client.sent) == 1
     assert "👑" not in client.sent[0][1]
     assert "hello" in client.sent[0][1]
+    db.close()
+
+
+async def test_deletion_report_shows_bot_badge_live_and_after_restart(tmp_path):
+    logger, client, db = make_logger(tmp_path)
+    await logger.on_new_message(
+        fake_event(chat_id=-1001, msg_id=20, sender_id=8339847515, sender_is_bot=True, text="poll")
+    )
+    await logger.on_message_deleted(delete_event([20], chat_id=-1001))
+    assert len(client.sent) == 1
+    assert "<b>Автор:</b> 🤖 " in client.sent[0][1]
+
+    # Simulate restart: fresh logger with empty in-memory caches reading from same DB.
+    db.save_message(
+        StoredMessage(
+            chat_id=-1001,
+            msg_id=21,
+            is_channel=True,
+            chat_title="Chat",
+            sender_id=8339847515,
+            sender_name="♡",
+            sender_is_bot=True,
+            text="after restart",
+            media_path=None,
+            media_type=None,
+            date=1700000000,
+        )
+    )
+    fresh_logger = MessageLogger(
+        client=client,
+        storage=db,
+        config=logger.config,
+        log_target_id=777,
+        watch_ids=set(),
+        ignore_ids={777},
+    )
+    await fresh_logger.on_message_deleted(delete_event([21], chat_id=-1001))
+    assert len(client.sent) == 2
+    assert '<b>Автор:</b> 🤖 <a href="tg://user?id=8339847515">♡</a>' in client.sent[1][1]
     db.close()
 

@@ -607,3 +607,30 @@ def test_find_cached_sender(tmp_path):
     assert db.find_cached_sender(-1001, 99) == (True, None)
     assert db.find_cached_sender(-1002, 42) == (False, None)
     db.close()
+
+
+def test_sender_is_bot_round_trips(tmp_path):
+    db = open_db(tmp_path)
+    db.save_message(make_msg(msg_id=10))
+    db.save_message(make_msg(msg_id=11, sender_is_bot=True))
+    assert db.find_message(-1001, 10).sender_is_bot is False
+    assert db.find_message(-1001, 11).sender_is_bot is True
+    db.close()
+
+
+def test_migrate_adds_sender_is_bot_to_old_database(tmp_path):
+    path = tmp_path / "test.db"
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "CREATE TABLE messages (chat_id INTEGER NOT NULL, msg_id INTEGER NOT NULL, "
+        "is_channel INTEGER NOT NULL DEFAULT 0, chat_title TEXT, sender_id INTEGER, "
+        "sender_name TEXT, text TEXT, media_path TEXT, media_type TEXT, "
+        "date INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0, "
+        "PRIMARY KEY (chat_id, msg_id))"
+    )
+    conn.commit()
+    conn.close()
+    db = Storage(path)
+    db.save_message(make_msg(sender_is_bot=True))
+    assert db.find_message(-1001, 10).sender_is_bot is True
+    db.close()

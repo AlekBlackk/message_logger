@@ -55,8 +55,14 @@ def _author_line(
     sender_username: str | None,
     *,
     is_channel_owner: bool = False,
+    is_bot: bool = False,
 ) -> str:
-    prefix = "👑 " if is_channel_owner else ""
+    if is_channel_owner:
+        prefix = "👑 "
+    elif is_bot or msg.sender_is_bot:
+        prefix = "🤖 "
+    else:
+        prefix = ""
     return _who_line("Автор", msg.sender_name, msg.sender_id, sender_username, prefix=prefix)
 
 
@@ -67,6 +73,7 @@ def _header(
     sender_username: str | None = None,
     *,
     is_channel_owner: bool = False,
+    is_bot: bool = False,
 ) -> list[str]:
     chat_line = f"<b>Чат:</b> {_esc(msg.chat_title, 'без названия')}"
     if username:
@@ -75,7 +82,12 @@ def _header(
     return [
         title,
         chat_line,
-        _author_line(msg, sender_username, is_channel_owner=is_channel_owner),
+        _author_line(
+            msg,
+            sender_username,
+            is_channel_owner=is_channel_owner,
+            is_bot=is_bot,
+        ),
         f"<b>Отправлено:</b> {_when(msg.date)}",
         f"<b>ID сообщения:</b> <code>{msg.msg_id}</code>",
     ]
@@ -106,6 +118,7 @@ def format_deleted(
     *,
     reply_preview: str | None = None,
     is_channel_owner: bool = False,
+    is_bot: bool = False,
 ) -> str:
     lines = _header(
         msg,
@@ -113,6 +126,7 @@ def format_deleted(
         username,
         sender_username,
         is_channel_owner=is_channel_owner,
+        is_bot=is_bot,
     )
     lines.extend(_reply_line(reply_preview))
     lines.append("")
@@ -129,6 +143,7 @@ def format_edited(
     *,
     reply_preview: str | None = None,
     is_channel_owner: bool = False,
+    is_bot: bool = False,
 ) -> str:
     # Two bodies in one message — halve the budget so the report stays under
     # Telegram's 4096-character ceiling.
@@ -139,6 +154,7 @@ def format_edited(
         username,
         sender_username,
         is_channel_owner=is_channel_owner,
+        is_bot=is_bot,
     )
     lines.extend(_reply_line(reply_preview))
     lines.append("")

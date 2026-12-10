@@ -301,4 +301,52 @@ def test_format_deleted_and_edited_no_owner_badge_by_default():
     assert "👑" not in format_edited(make_msg(), "old", "new")
 
 
+def test_format_deleted_bot_badge_from_flag_or_stored_field():
+    out = format_deleted(
+        make_msg(sender_id=8339847515, sender_name="♡"),
+        is_bot=True,
+    )
+    assert (
+        '<b>Автор:</b> 🤖 <a href="tg://user?id=8339847515">♡</a> '
+        "(<code>8339847515</code>)"
+    ) in out
+
+    out_stored = format_deleted(
+        make_msg(sender_id=8339847515, sender_name="♡", sender_is_bot=True),
+        sender_username="my_bot",
+    )
+    assert (
+        '<b>Автор:</b> 🤖 <a href="https://t.me/my_bot">♡</a> '
+        "(<code>8339847515</code>)"
+    ) in out_stored
+
+
+def test_format_edited_bot_badge():
+    out = format_edited(
+        make_msg(sender_id=8339847515, sender_name="♡"),
+        "old",
+        "new",
+        is_bot=True,
+    )
+    assert (
+        '<b>Автор:</b> 🤖 <a href="tg://user?id=8339847515">♡</a> '
+        "(<code>8339847515</code>)"
+    ) in out
+
+
+def test_format_deleted_and_edited_no_bot_badge_by_default():
+    assert "🤖" not in format_deleted(make_msg())
+    assert "🤖" not in format_edited(make_msg(), "old", "new")
+
+
+def test_format_deleted_owner_badge_takes_precedence_over_bot():
+    out = format_deleted(
+        make_msg(sender_id=-1001156119007, sender_name="Channel", sender_is_bot=True),
+        is_channel_owner=True,
+        is_bot=True,
+    )
+    assert "<b>Автор:</b> 👑 Channel" in out
+    assert "🤖" not in out
+
+
 

@@ -72,6 +72,7 @@ class MessageLogger:
         self._titles: dict[int, str] = {}
         self._usernames: dict[int, str] = {}
         self._sender_usernames: dict[int, str] = {}
+        self._sender_is_bot: dict[int, bool] = {}
         self._linked_chats: dict[int, int | None] = {}
         self.recent_deletions: dict[tuple[int, int], float] = {}
         self._inflight_downloads: dict[tuple[int, int], asyncio.Event] = {}
@@ -131,6 +132,9 @@ class MessageLogger:
             sender_username = getattr(sender, "username", None)
             if sender_username:
                 self._sender_usernames[sender_peer_id] = sender_username
+            sender_bot = getattr(sender, "bot", None)
+            if sender_bot is not None:
+                self._sender_is_bot[sender_peer_id] = bool(sender_bot)
         chat = getattr(event, "chat", None)
         chat_id = getattr(event, "chat_id", None)
         if chat is not None and chat_id is not None:
@@ -156,6 +160,11 @@ class MessageLogger:
         if sender_id is None:
             return None
         return self._sender_usernames.get(sender_id)
+
+    def sender_is_bot(self, sender_id: int | None) -> bool:
+        if sender_id is None:
+            return False
+        return self._sender_is_bot.get(sender_id, False)
 
     def chat_label(self, chat_id: int) -> str:
         """Display title plus @username when known, falling back to the raw id."""
@@ -220,6 +229,10 @@ class MessageLogger:
         sender_id = utils.get_peer_id(from_id) if from_id else None
         if sender_id is None:
             sender_id = getattr(message, "sender_id", None)
+        msg_sender = getattr(message, "sender", None)
+        is_bot = self.sender_is_bot(sender_id) or bool(getattr(msg_sender, "bot", False))
+        if sender_id is not None and is_bot:
+            self._sender_is_bot[sender_id] = True
         media_type = self._media_label(message) if message.media is not None else None
         row = StoredMessage(
             chat_id=peer_id,
@@ -235,6 +248,7 @@ class MessageLogger:
             deleted=False,
             reply_to_msg_id=getattr(message, "reply_to_msg_id", None),
             sender_username=self.sender_username(sender_id),
+            sender_is_bot=is_bot,
         )
         # Row first, download second: updates are dispatched concurrently, so a
         # message deleted while its media is still downloading would otherwise
@@ -623,6 +637,7 @@ class MessageLogger:
                         self.sender_username(previous.sender_id) or previous.sender_username,
                         reply_preview=self.reply_preview(peer_id, previous.reply_to_msg_id),
                         is_channel_owner=await self.is_channel_owner(previous),
+                        is_bot=self.sender_is_bot(previous.sender_id) or previous.sender_is_bot,
                     )
                 )
                 if sent:
@@ -706,6 +721,7 @@ class MessageLogger:
                 self.sender_username(stored.sender_id) or stored.sender_username,
                 reply_preview=self.reply_preview(stored.chat_id, stored.reply_to_msg_id),
                 is_channel_owner=await self.is_channel_owner(stored),
+                is_bot=self.sender_is_bot(stored.sender_id) or stored.sender_is_bot,
             ),
             media_path=stored.media_path,
             media_type=stored.media_type,

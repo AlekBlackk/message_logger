@@ -201,3 +201,20 @@ async def test_edit_from_same_channel_has_owner_badge(tmp_path):
     assert client.full_channel_calls == []
     db.close()
 
+
+async def test_edit_from_bot_has_bot_badge(tmp_path):
+    logger, client, db = make_logger(tmp_path)
+    seed(db, chat_id=-1001, msg_id=5, sender_id=8339847515, text="old bot msg")
+    await logger.on_message_edited(
+        fake_event(
+            chat_id=-1001,
+            msg_id=5,
+            sender_id=8339847515,
+            text="new bot msg",
+            sender_is_bot=True,
+        )
+    )
+    assert len(client.sent) == 1
+    assert "<b>Автор:</b> 🤖 " in client.sent[0][1]
+    db.close()
+

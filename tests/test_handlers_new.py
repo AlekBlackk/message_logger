@@ -117,12 +117,13 @@ def fake_event(
     date_ts=1700000000,
     edit_date_ts=None,
     reply_to_msg_id=None,
+    sender_is_bot=False,
 ):
     import datetime
 
     sender = User(
         id=sender_id, is_self=False, contact=False, mutual_contact=False,
-        deleted=False, bot=False, bot_chat_history=False, bot_nochats=False,
+        deleted=False, bot=sender_is_bot, bot_chat_history=False, bot_nochats=False,
         verified=False, restricted=False, min=False, bot_inline_geo=False,
         support=False, scam=False, apply_min_photo=False, fake=False,
         first_name="Alice", last_name=None, username="alice",
@@ -780,4 +781,23 @@ async def test_chat_action_suppressed_in_filtered_chat_but_reported_in_unfiltere
     assert len(client.sent) == 1
     assert "Bob" in client.sent[0][1]
     assert "Вступление" in client.sent[0][1]
+    db.close()
+
+
+async def test_new_message_from_bot_stores_sender_is_bot(tmp_path):
+    logger, _client, db = make_logger(tmp_path)
+    await logger.on_new_message(fake_event(msg_id=10, sender_id=8339847515, sender_is_bot=True))
+    await logger.on_new_message(fake_event(msg_id=11, sender_id=42, sender_is_bot=False))
+    assert db.find_message(-1001, 10).sender_is_bot is True
+    assert db.find_message(-1001, 11).sender_is_bot is False
+    db.close()
+
+
+async def test_store_message_reads_bot_flag_from_message_sender_without_cache(tmp_path):
+    """Backfill calls store_message directly without remember_names."""
+    logger, _client, db = make_logger(tmp_path)
+    ev = fake_event(msg_id=12, sender_id=8339847515, sender_is_bot=True)
+    ev.message.sender = ev.sender
+    await logger.store_message(ev.message, peer_id=-1001, is_channel=True, chat_title="My Chat")
+    assert db.find_message(-1001, 12).sender_is_bot is True
     db.close()
