@@ -1695,3 +1695,131 @@ async def test_report_bot_error_includes_api_description():
         assert "SECRET_TOKEN_VALUE" not in msg
     finally:
         await bot.close()
+
+
+async def test_deletion_from_linked_channel_has_owner_badge_and_caches(tmp_path):
+    logger, client, db = make_logger(tmp_path)
+    chat_id = -1001182415833
+    linked_raw_id = 1156119007
+    linked_peer_id = -1001156119007
+    client.linked_chats[chat_id] = linked_raw_id
+
+    seed(
+        db,
+        chat_id=chat_id,
+        msg_id=10,
+        is_channel=True,
+        sender_id=linked_peer_id,
+        sender_name="почему лоли плачет",
+        text="post 1",
+    )
+    seed(
+        db,
+        chat_id=chat_id,
+        msg_id=11,
+        is_channel=True,
+        sender_id=linked_peer_id,
+        sender_name="почему лоли плачет",
+        text="post 2",
+    )
+
+    await logger.on_message_deleted(delete_event([10], chat_id=chat_id))
+    await logger.on_message_deleted(delete_event([11], chat_id=chat_id))
+
+    assert len(client.sent) == 2
+    assert "<b>Автор:</b> 👑 почему лоли плачет" in client.sent[0][1]
+    assert "<b>Автор:</b> 👑 почему лоли плачет" in client.sent[1][1]
+    assert client.full_channel_calls == [chat_id]
+    db.close()
+
+
+async def test_deletion_from_same_channel_has_owner_badge_without_api_call(tmp_path):
+    logger, client, db = make_logger(tmp_path)
+    chat_id = -1001182415833
+    seed(
+        db,
+        chat_id=chat_id,
+        msg_id=10,
+        is_channel=True,
+        sender_id=chat_id,
+        sender_name="помойка",
+        text="anon admin msg",
+    )
+    await logger.on_message_deleted(delete_event([10], chat_id=chat_id))
+
+    assert len(client.sent) == 1
+    assert "<b>Автор:</b> 👑 помойка" in client.sent[0][1]
+    assert client.full_channel_calls == []
+    db.close()
+
+
+async def test_deletion_from_foreign_channel_has_no_owner_badge(tmp_path):
+    logger, client, db = make_logger(tmp_path)
+    chat_id = -1001182415833
+    client.linked_chats[chat_id] = 1156119007
+    seed(
+        db,
+        chat_id=chat_id,
+        msg_id=10,
+        is_channel=True,
+        sender_id=-1009999999999,
+        sender_name="Чужой канал",
+        text="premium comment",
+    )
+    await logger.on_message_deleted(delete_event([10], chat_id=chat_id))
+
+    assert len(client.sent) == 1
+    assert "👑" not in client.sent[0][1]
+    assert client.full_channel_calls == [chat_id]
+    db.close()
+
+
+async def test_deletion_from_regular_user_has_no_owner_badge_and_no_api_call(tmp_path):
+    logger, client, db = make_logger(tmp_path)
+    chat_id = -1001182415833
+    seed(db, chat_id=chat_id, msg_id=10, is_channel=True, sender_id=42, sender_name="Alice")
+    await logger.on_message_deleted(delete_event([10], chat_id=chat_id))
+
+    assert len(client.sent) == 1
+    assert "👑" not in client.sent[0][1]
+    assert client.full_channel_calls == []
+    db.close()
+
+
+async def test_deletion_in_dm_where_sender_equals_chat_id_has_no_owner_badge(tmp_path):
+    logger, client, db = make_logger(tmp_path)
+    seed(db, chat_id=555, msg_id=9, is_channel=False, sender_id=555, sender_name="Bob")
+    await logger.on_message_deleted(delete_event([9], chat_id=None))
+
+    assert len(client.sent) == 1
+    assert "👑" not in client.sent[0][1]
+    assert client.full_channel_calls == []
+    db.close()
+
+
+async def test_deletion_when_full_channel_lookup_fails_still_reports_without_badge(tmp_path):
+    logger, client, db = make_logger(tmp_path)
+    chat_id = -1001182415833
+
+    class FailingClient(type(client)):
+        async def __call__(self, request):
+            raise RuntimeError("rpc failed")
+
+    client.__class__ = FailingClient
+
+    seed(
+        db,
+        chat_id=chat_id,
+        msg_id=10,
+        is_channel=True,
+        sender_id=-1001156119007,
+        sender_name="Channel",
+        text="hello",
+    )
+    await logger.on_message_deleted(delete_event([10], chat_id=chat_id))
+
+    assert len(client.sent) == 1
+    assert "👑" not in client.sent[0][1]
+    assert "hello" in client.sent[0][1]
+    db.close()
+

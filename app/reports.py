@@ -38,13 +38,26 @@ def _mention(name: str | None, entity_id: int | None, username: str | None) -> s
     return esc_name
 
 
-def _who_line(label: str, name: str | None, entity_id: int | None, username: str | None) -> str:
+def _who_line(
+    label: str,
+    name: str | None,
+    entity_id: int | None,
+    username: str | None,
+    *,
+    prefix: str = "",
+) -> str:
     mention = _mention(name, entity_id, username)
-    return f"<b>{label}:</b> {mention} (<code>{entity_id if entity_id is not None else '?'}</code>)"
+    return f"<b>{label}:</b> {prefix}{mention} (<code>{entity_id if entity_id is not None else '?'}</code>)"
 
 
-def _author_line(msg: StoredMessage, sender_username: str | None) -> str:
-    return _who_line("Автор", msg.sender_name, msg.sender_id, sender_username)
+def _author_line(
+    msg: StoredMessage,
+    sender_username: str | None,
+    *,
+    is_channel_owner: bool = False,
+) -> str:
+    prefix = "👑 " if is_channel_owner else ""
+    return _who_line("Автор", msg.sender_name, msg.sender_id, sender_username, prefix=prefix)
 
 
 def _header(
@@ -52,6 +65,8 @@ def _header(
     title: str,
     username: str | None = None,
     sender_username: str | None = None,
+    *,
+    is_channel_owner: bool = False,
 ) -> list[str]:
     chat_line = f"<b>Чат:</b> {_esc(msg.chat_title, 'без названия')}"
     if username:
@@ -60,7 +75,7 @@ def _header(
     return [
         title,
         chat_line,
-        _author_line(msg, sender_username),
+        _author_line(msg, sender_username, is_channel_owner=is_channel_owner),
         f"<b>Отправлено:</b> {_when(msg.date)}",
         f"<b>ID сообщения:</b> <code>{msg.msg_id}</code>",
     ]
@@ -90,8 +105,15 @@ def format_deleted(
     sender_username: str | None = None,
     *,
     reply_preview: str | None = None,
+    is_channel_owner: bool = False,
 ) -> str:
-    lines = _header(msg, "🗑 <b>Удалённое сообщение</b>", username, sender_username)
+    lines = _header(
+        msg,
+        "🗑 <b>Удалённое сообщение</b>",
+        username,
+        sender_username,
+        is_channel_owner=is_channel_owner,
+    )
     lines.extend(_reply_line(reply_preview))
     lines.append("")
     lines.append(_body(msg.text, msg.media_type))
@@ -106,11 +128,18 @@ def format_edited(
     sender_username: str | None = None,
     *,
     reply_preview: str | None = None,
+    is_channel_owner: bool = False,
 ) -> str:
     # Two bodies in one message — halve the budget so the report stays under
     # Telegram's 4096-character ceiling.
     half = MAX_TEXT_LEN // 2
-    lines = _header(msg, "✏️ <b>Сообщение отредактировано</b>", username, sender_username)
+    lines = _header(
+        msg,
+        "✏️ <b>Сообщение отредактировано</b>",
+        username,
+        sender_username,
+        is_channel_owner=is_channel_owner,
+    )
     lines.extend(_reply_line(reply_preview))
     lines.append("")
     lines.append("<b>Было:</b>")

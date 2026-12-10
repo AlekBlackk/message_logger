@@ -15,7 +15,8 @@ from telethon.errors import (
     MediaCaptionTooLongError,
     PhotoInvalidDimensionsError,
 )
-from telethon.tl.types import DocumentAttributeAnimated
+from telethon.tl.functions.channels import GetFullChannelRequest
+from telethon.tl.types import DocumentAttributeAnimated, PeerChannel
 
 from app import reports
 from app.config import Config
@@ -71,6 +72,7 @@ class MessageLogger:
         self._titles: dict[int, str] = {}
         self._usernames: dict[int, str] = {}
         self._sender_usernames: dict[int, str] = {}
+        self._linked_chats: dict[int, int | None] = {}
         self.recent_deletions: dict[tuple[int, int], float] = {}
         self._inflight_downloads: dict[tuple[int, int], asyncio.Event] = {}
         self._inflight_deletion_reports: set[tuple[int, int]] = set()
@@ -170,6 +172,31 @@ class MessageLogger:
         """Prime the username cache from a source other than a live event (e.g. backfill)."""
         if username:
             self._usernames[peer_id] = username
+
+    async def _linked_chat_id(self, chat_id: int) -> int | None:
+        """Normalized peer_id of the channel linked to a discussion group (cached)."""
+        if chat_id in self._linked_chats:
+            return self._linked_chats[chat_id]
+        try:
+            full = await self.client(GetFullChannelRequest(chat_id))
+            raw_id = getattr(getattr(full, "full_chat", None), "linked_chat_id", None)
+            linked = utils.get_peer_id(PeerChannel(raw_id)) if raw_id else None
+            self._linked_chats[chat_id] = linked
+            return linked
+        except Exception:
+            self.log.warning(
+                "failed to fetch linked_chat_id for chat %s", chat_id, exc_info=True
+            )
+            return None
+
+    async def is_channel_owner(self, stored: StoredMessage) -> bool:
+        """True when a channel/supergroup message was sent as the chat itself
+        (channel post or anonymous admin) or as its linked broadcast channel."""
+        if not stored.is_channel or stored.sender_id is None or stored.sender_id >= 0:
+            return False
+        if stored.sender_id == stored.chat_id:
+            return True
+        return stored.sender_id == await self._linked_chat_id(stored.chat_id)
 
     # --- storing ----------------------------------------------------------
 
@@ -595,6 +622,7 @@ class MessageLogger:
                         self.chat_username(peer_id),
                         self.sender_username(previous.sender_id) or previous.sender_username,
                         reply_preview=self.reply_preview(peer_id, previous.reply_to_msg_id),
+                        is_channel_owner=await self.is_channel_owner(previous),
                     )
                 )
                 if sent:
@@ -677,6 +705,7 @@ class MessageLogger:
                 self.chat_username(stored.chat_id),
                 self.sender_username(stored.sender_id) or stored.sender_username,
                 reply_preview=self.reply_preview(stored.chat_id, stored.reply_to_msg_id),
+                is_channel_owner=await self.is_channel_owner(stored),
             ),
             media_path=stored.media_path,
             media_type=stored.media_type,

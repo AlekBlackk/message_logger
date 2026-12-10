@@ -169,3 +169,35 @@ async def test_edit_from_untracked_sender_updates_cache_without_report_or_histor
     assert db.get_edits(-1001, 5) == []
     assert client.sent == []
     db.close()
+
+
+async def test_edit_from_linked_channel_has_owner_badge(tmp_path):
+    logger, client, db = make_logger(tmp_path)
+    chat_id = -1001182415833
+    linked_peer_id = -1001156119007
+    client.linked_chats[chat_id] = 1156119007
+
+    seed(db, chat_id=chat_id, msg_id=5, sender_id=linked_peer_id, text="old post")
+    await logger.on_message_edited(
+        fake_event(chat_id=chat_id, msg_id=5, sender_id=linked_peer_id, text="new post")
+    )
+    assert len(client.sent) == 1
+    assert "<b>Автор:</b> 👑 " in client.sent[0][1]
+    assert "Alice" in client.sent[0][1]
+    db.close()
+
+
+async def test_edit_from_same_channel_has_owner_badge(tmp_path):
+    logger, client, db = make_logger(tmp_path)
+    chat_id = -1001182415833
+
+    seed(db, chat_id=chat_id, msg_id=5, sender_id=chat_id, text="old anon")
+    await logger.on_message_edited(
+        fake_event(chat_id=chat_id, msg_id=5, sender_id=chat_id, text="new anon")
+    )
+    assert len(client.sent) == 1
+    assert "<b>Автор:</b> 👑 " in client.sent[0][1]
+    assert "Alice" in client.sent[0][1]
+    assert client.full_channel_calls == []
+    db.close()
+

@@ -15,7 +15,20 @@ class FakeClient:
         self.sent = []
         self.files = []
         self.downloads = []
+        self.linked_chats: dict[int, int | None] = {}
+        self.full_channel_calls: list = []
         self._next_id = 1
+
+    async def __call__(self, request):
+        from telethon.tl.functions.channels import GetFullChannelRequest
+
+        if isinstance(request, GetFullChannelRequest):
+            self.full_channel_calls.append(request.channel)
+            linked = self.linked_chats.get(request.channel)
+            return types.SimpleNamespace(
+                full_chat=types.SimpleNamespace(linked_chat_id=linked)
+            )
+        raise NotImplementedError(f"Unexpected request: {request!r}")
 
     async def send_message(self, target, text, **kw):
         msg = types.SimpleNamespace(id=self._next_id, text=text, **kw)

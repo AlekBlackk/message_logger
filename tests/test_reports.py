@@ -266,3 +266,39 @@ def test_format_deleted_positive_sender_id_without_username_uses_tg_user_link():
     assert 'href="tg://user?id=42"' in out
 
 
+def test_format_deleted_channel_owner_badge():
+    out = format_deleted(
+        make_msg(sender_id=-1001156119007, sender_name="почему лоли плачет"),
+        is_channel_owner=True,
+    )
+    assert "<b>Автор:</b> 👑 почему лоли плачет (<code>-1001156119007</code>)" in out
+
+
+def test_format_deleted_channel_owner_badge_with_username_outside_link():
+    out = format_deleted(
+        make_msg(sender_id=-1001156119007, sender_name="My Channel"),
+        sender_username="mychannel",
+        is_channel_owner=True,
+    )
+    assert (
+        '<b>Автор:</b> 👑 <a href="https://t.me/mychannel">My Channel</a> '
+        "(<code>-1001156119007</code>)"
+    ) in out
+
+
+def test_format_edited_channel_owner_badge():
+    out = format_edited(
+        make_msg(sender_id=-1001156119007, sender_name="My Channel"),
+        "old",
+        "new",
+        is_channel_owner=True,
+    )
+    assert "<b>Автор:</b> 👑 My Channel (<code>-1001156119007</code>)" in out
+
+
+def test_format_deleted_and_edited_no_owner_badge_by_default():
+    assert "👑" not in format_deleted(make_msg())
+    assert "👑" not in format_edited(make_msg(), "old", "new")
+
+
+
