@@ -1754,6 +1754,45 @@ async def test_deletion_from_same_channel_has_owner_badge_without_api_call(tmp_p
     db.close()
 
 
+async def test_deletion_from_anonymous_supergroup_admin_has_owner_badge(tmp_path):
+    logger, client, db = make_logger(tmp_path)
+    chat_id = -1003448417792
+    seed(
+        db,
+        chat_id=chat_id,
+        msg_id=10,
+        is_channel=True,
+        sender_id=None,
+        sender_name=None,
+        text="anon admin without from_id",
+    )
+    await logger.on_message_deleted(delete_event([10], chat_id=chat_id))
+
+    assert len(client.sent) == 1
+    assert "<b>Автор:</b> 👑 неизвестен (<code>?</code>)" in client.sent[0][1]
+    assert client.full_channel_calls == []
+    db.close()
+
+
+async def test_deletion_in_dm_with_none_sender_has_no_owner_badge(tmp_path):
+    logger, client, db = make_logger(tmp_path)
+    seed(
+        db,
+        chat_id=555,
+        msg_id=9,
+        is_channel=False,
+        sender_id=None,
+        sender_name=None,
+        text="outgoing dm without from_id",
+    )
+    await logger.on_message_deleted(delete_event([9], chat_id=None))
+
+    assert len(client.sent) == 1
+    assert "👑" not in client.sent[0][1]
+    assert client.full_channel_calls == []
+    db.close()
+
+
 async def test_deletion_from_foreign_channel_has_no_owner_badge(tmp_path):
     logger, client, db = make_logger(tmp_path)
     chat_id = -1001182415833

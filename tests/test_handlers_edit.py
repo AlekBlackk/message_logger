@@ -14,6 +14,7 @@ def seed(
     is_channel=True,
     reply_to_msg_id=None,
     sender_id=42,
+    sender_name="Alice",
 ):
     db.save_message(
         StoredMessage(
@@ -22,7 +23,7 @@ def seed(
             is_channel=is_channel,
             chat_title="My Chat",
             sender_id=sender_id,
-            sender_name="Alice",
+            sender_name=sender_name,
             text=text,
             media_path=None,
             media_type=None,
@@ -198,6 +199,20 @@ async def test_edit_from_same_channel_has_owner_badge(tmp_path):
     assert len(client.sent) == 1
     assert "<b>Автор:</b> 👑 " in client.sent[0][1]
     assert "Alice" in client.sent[0][1]
+    assert client.full_channel_calls == []
+    db.close()
+
+
+async def test_edit_from_anonymous_supergroup_admin_has_owner_badge(tmp_path):
+    logger, client, db = make_logger(tmp_path)
+    chat_id = -1003448417792
+
+    seed(db, chat_id=chat_id, msg_id=5, sender_id=None, sender_name=None, text="old anon")
+    await logger.on_message_edited(
+        fake_event(chat_id=chat_id, msg_id=5, sender_id=None, text="new anon")
+    )
+    assert len(client.sent) == 1
+    assert "<b>Автор:</b> 👑 неизвестен (<code>?</code>)" in client.sent[0][1]
     assert client.full_channel_calls == []
     db.close()
 

@@ -201,7 +201,13 @@ class MessageLogger:
     async def is_channel_owner(self, stored: StoredMessage) -> bool:
         """True when a channel/supergroup message was sent as the chat itself
         (channel post or anonymous admin) or as its linked broadcast channel."""
-        if not stored.is_channel or stored.sender_id is None or stored.sender_id >= 0:
+        if not stored.is_channel:
+            return False
+        # Anonymous admins in supergroups arrive with from_id=None and post=False,
+        # leaving sender_id=None in Telethon.
+        if stored.sender_id is None:
+            return True
+        if stored.sender_id >= 0:
             return False
         if stored.sender_id == stored.chat_id:
             return True
