@@ -349,4 +349,46 @@ def test_format_deleted_owner_badge_takes_precedence_over_bot():
     assert "🤖" not in out
 
 
+def test_format_message_link_public_supergroup():
+    out = format_edited(
+        make_msg(chat_id=-1003448417792, msg_id=448210),
+        "old",
+        "new",
+        username="chatDano4ki",
+    )
+    assert (
+        '<b>ID сообщения:</b> <code>448210</code> '
+        '(<a href="https://t.me/chatDano4ki/448210">перейти</a>)'
+    ) in out
+
+
+def test_format_message_link_private_supergroup():
+    out = format_deleted(
+        make_msg(chat_id=-1003448417792, msg_id=448214),
+        username=None,
+    )
+    assert (
+        '<b>ID сообщения:</b> <code>448214</code> '
+        '(<a href="https://t.me/c/3448417792/448214">перейти</a>)'
+    ) in out
+
+
+def test_format_message_link_omitted_for_dm_and_basic_group():
+    dm_out = format_edited(
+        make_msg(chat_id=8669682589, msg_id=123, is_channel=False),
+        "old",
+        "new",
+        username="alice",
+    )
+    assert "<b>ID сообщения:</b> <code>123</code>\n" in dm_out
+    assert "перейти" not in dm_out
+
+    group_out = format_deleted(
+        make_msg(chat_id=-1001, msg_id=55, is_channel=False),
+        username=None,
+    )
+    assert "<b>ID сообщения:</b> <code>55</code>\n" in group_out
+    assert "перейти" not in group_out
+
+
 

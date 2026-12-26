@@ -9,6 +9,8 @@ from app.storage import StoredMessage
 
 MAX_TEXT_LEN = 3500
 MSK = timezone(timedelta(hours=3))
+# Telethon encodes channel/supergroup peer IDs as -(10^12 + raw_channel_id).
+_CHANNEL_ID_OFFSET = 1_000_000_000_000
 
 
 def truncate(text: str | None, limit: int = MAX_TEXT_LEN) -> str:
@@ -66,6 +68,18 @@ def _author_line(
     return _who_line("Автор", msg.sender_name, msg.sender_id, sender_username, prefix=prefix)
 
 
+def _message_link(chat_id: int, msg_id: int, username: str | None) -> str | None:
+    """Direct Telegram link to a message. Only supergroups and channels
+    (peer IDs below -1000000000000) support per-message links; DMs and basic
+    groups do not."""
+    if msg_id <= 0 or chat_id >= -_CHANNEL_ID_OFFSET:
+        return None
+    if username:
+        return f"https://t.me/{html.escape(username)}/{msg_id}"
+    raw_id = -chat_id - _CHANNEL_ID_OFFSET
+    return f"https://t.me/c/{raw_id}/{msg_id}"
+
+
 def _header(
     msg: StoredMessage,
     title: str,
@@ -79,6 +93,10 @@ def _header(
     if username:
         chat_line += f" (@{html.escape(username)})"
     chat_line += f" (<code>{msg.chat_id}</code>)"
+    msg_id_line = f"<b>ID сообщения:</b> <code>{msg.msg_id}</code>"
+    link = _message_link(msg.chat_id, msg.msg_id, username)
+    if link:
+        msg_id_line += f' (<a href="{link}">перейти</a>)'
     return [
         title,
         chat_line,
@@ -89,7 +107,7 @@ def _header(
             is_bot=is_bot,
         ),
         f"<b>Отправлено:</b> {_when(msg.date)}",
-        f"<b>ID сообщения:</b> <code>{msg.msg_id}</code>",
+        msg_id_line,
     ]
 
 
