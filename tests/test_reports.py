@@ -391,4 +391,33 @@ def test_format_message_link_omitted_for_dm_and_basic_group():
     assert "перейти" not in group_out
 
 
+def test_format_deleted_with_reply_context_renders_multiple_messages():
+    ctx = [
+        make_msg(msg_id=1, sender_name="enssype", text="<b>first</b>", date=1700000000),
+        make_msg(msg_id=2, sender_name="enssype", text=None, media_type="фото", date=1700000060),
+        make_msg(msg_id=3, sender_name="enssype", text="third", date=1700000120),
+    ]
+    out = format_deleted(
+        make_msg(msg_id=4, text="/mute 30m"),
+        reply_preview="enssype: third",
+        reply_context=ctx,
+    )
+    assert "<b>Последние сообщения enssype:</b>" in out
+    assert "В ответ на:" not in out
+    assert "&lt;b&gt;first&lt;/b&gt;" in out
+    assert "[фото]" in out
+    assert "third" in out
+
+
+def test_format_deleted_with_single_reply_context_falls_back_to_reply_preview():
+    ctx = [make_msg(msg_id=1, sender_name="enssype", text="only one")]
+    out = format_deleted(
+        make_msg(msg_id=2, text="/mute 30m"),
+        reply_preview="enssype: only one",
+        reply_context=ctx,
+    )
+    assert "<b>В ответ на:</b>\n<blockquote>enssype: only one</blockquote>" in out
+    assert "Последние сообщения" not in out
+
+
 

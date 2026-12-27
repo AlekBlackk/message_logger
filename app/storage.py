@@ -413,6 +413,41 @@ class Storage:
             return (False, None)
         return (True, row["sender_name"])
 
+    def recent_sender_messages(
+        self,
+        chat_id: int,
+        sender_id: int,
+        *,
+        until_date: int,
+        until_msg_id: int,
+        since_date: int,
+        limit: int = 5,
+    ) -> list[StoredMessage]:
+        """Up to `limit` messages by `sender_id` in `chat_id` within
+        `[since_date, until_date]` up to `until_msg_id`, oldest first."""
+        rows = self.conn.execute(
+            f"SELECT {_COLUMNS} FROM messages "
+            "WHERE chat_id = ? AND sender_id = ? "
+            "AND date >= ? "
+            "AND (date < ? OR (date = ? AND msg_id <= ?)) "
+            "ORDER BY date DESC, msg_id DESC LIMIT ?",
+            (
+                chat_id,
+                sender_id,
+                since_date,
+                until_date,
+                until_date,
+                until_msg_id,
+                limit,
+            ),
+        ).fetchall()
+        result: list[StoredMessage] = []
+        for row in reversed(rows):
+            msg = self._to_message(row)
+            if msg is not None:
+                result.append(msg)
+        return result
+
     # Ids of messages this account's bot sent to LOG_TARGET, so /clear removes
     # only its own reports and never the user's notes. Each account has its own
     # DB, which is what keeps one account's /clear away from another's reports.

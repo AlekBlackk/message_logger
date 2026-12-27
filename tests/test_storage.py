@@ -634,3 +634,35 @@ def test_migrate_adds_sender_is_bot_to_old_database(tmp_path):
     db.save_message(make_msg(sender_is_bot=True))
     assert db.find_message(-1001, 10).sender_is_bot is True
     db.close()
+
+
+def test_recent_sender_messages_filters_by_window_sender_chat_and_limit(tmp_path):
+    db = open_db(tmp_path)
+    base = 1700000000
+    # Too old (outside 30-minute window)
+    db.save_message(make_msg(msg_id=1, sender_id=42, date=base - 1801, text="too old"))
+    # Different chat
+    db.save_message(make_msg(chat_id=-1002, msg_id=2, sender_id=42, date=base - 100, text="other chat"))
+    # Different sender
+    db.save_message(make_msg(msg_id=3, sender_id=99, date=base - 90, text="other user"))
+    # 6 messages inside the window (including same-second pair)
+    db.save_message(make_msg(msg_id=10, sender_id=42, date=base - 600, text="m1"))
+    db.save_message(make_msg(msg_id=11, sender_id=42, date=base - 500, text="m2"))
+    db.save_message(make_msg(msg_id=12, sender_id=42, date=base - 400, text="m3"))
+    db.save_message(make_msg(msg_id=13, sender_id=42, date=base - 300, text="m4"))
+    db.save_message(make_msg(msg_id=14, sender_id=42, date=base, text="m5"))
+    db.save_message(make_msg(msg_id=15, sender_id=42, date=base, text="m6"))
+    # Message after until_msg_id in the same second and later
+    db.save_message(make_msg(msg_id=16, sender_id=42, date=base, text="after same sec"))
+    db.save_message(make_msg(msg_id=17, sender_id=42, date=base + 10, text="after later"))
+
+    got = db.recent_sender_messages(
+        -1001,
+        42,
+        until_date=base,
+        until_msg_id=15,
+        since_date=base - 1800,
+        limit=5,
+    )
+    assert [m.text for m in got] == ["m2", "m3", "m4", "m5", "m6"]
+    db.close()

@@ -1902,3 +1902,107 @@ async def test_deletion_report_shows_bot_badge_live_and_after_restart(tmp_path):
     assert '<b>Автор:</b> 🤖 <a href="tg://user?id=8339847515">♡</a>' in client.sent[1][1]
     db.close()
 
+
+async def test_deleted_mute_reply_shows_up_to_5_recent_messages_within_30_min(tmp_path):
+    logger, client, db = make_logger(tmp_path)
+    base = 1700000000
+    # Outside 30-minute window — must not appear
+    seed(db, chat_id=-1001, msg_id=1, is_channel=True, sender_id=42, sender_name="enssype", date=base - 1900, text="old msg")
+    # 6 messages within 30 minutes — only last 5 must appear
+    for i in range(6):
+        seed(
+            db,
+            chat_id=-1001,
+            msg_id=10 + i,
+            is_channel=True,
+            sender_id=42,
+            sender_name="enssype",
+            date=base - (5 - i) * 60,
+            text=f"msg {i + 1}",
+        )
+    # Other user's message in between — must not appear
+    seed(db, chat_id=-1001, msg_id=19, is_channel=True, sender_id=77, sender_name="Other", date=base - 30, text="bystander")
+    # Admin replies with /mute 30m to msg 6 (id=15) and it gets deleted
+    seed(
+        db,
+        chat_id=-1001,
+        msg_id=20,
+        is_channel=True,
+        sender_id=99,
+        sender_name="Admin",
+        date=base + 5,
+        text="/mute 30m",
+        reply_to_msg_id=15,
+    )
+
+    await logger.on_message_deleted(delete_event([20], chat_id=-1001))
+
+    assert len(client.sent) == 1
+    report = client.sent[0][1]
+    assert "<b>Последние сообщения enssype:</b>" in report
+    assert "old msg" not in report
+    assert "msg 1" not in report
+    assert "bystander" not in report
+    for i in range(2, 7):
+        assert f"msg {i}" in report
+    # Chronological order: msg 2 appears before msg 6
+    assert report.index("msg 2") < report.index("msg 6")
+    db.close()
+
+
+async def test_deleted_mute_reply_with_fewer_than_5_messages_excludes_older_than_30_min(tmp_path):
+    logger, client, db = make_logger(tmp_path)
+    base = 1700000000
+    seed(db, chat_id=-1001, msg_id=1, is_channel=True, sender_id=42, sender_name="enssype", date=base - 86400, text="yesterday")
+    seed(db, chat_id=-1001, msg_id=2, is_channel=True, sender_id=42, sender_name="enssype", date=base - 30, text="Надеюсь все отписались от ее тг?")
+    seed(db, chat_id=-1001, msg_id=3, is_channel=True, sender_id=42, sender_name="enssype", date=base, text="5 постов за 30м")
+    seed(
+        db,
+        chat_id=-1001,
+        msg_id=4,
+        is_channel=True,
+        sender_id=99,
+        sender_name="Admin",
+        date=base + 2,
+        text="/mute@RoseBot 30m",
+        reply_to_msg_id=3,
+    )
+
+    await logger.on_message_deleted(delete_event([4], chat_id=-1001))
+
+    assert len(client.sent) == 1
+    report = client.sent[0][1]
+    assert "<b>Последние сообщения enssype:</b>" in report
+    assert "yesterday" not in report
+    assert "Надеюсь все отписались от ее тг?" in report
+    assert "5 постов за 30м" in report
+    db.close()
+
+
+async def test_deleted_non_mute_reply_keeps_single_reply_preview(tmp_path):
+    logger, client, db = make_logger(tmp_path)
+    base = 1700000000
+    seed(db, chat_id=-1001, msg_id=2, is_channel=True, sender_id=42, sender_name="enssype", date=base - 30, text="earlier")
+    seed(db, chat_id=-1001, msg_id=3, is_channel=True, sender_id=42, sender_name="enssype", date=base, text="target")
+    seed(
+        db,
+        chat_id=-1001,
+        msg_id=4,
+        is_channel=True,
+        sender_id=99,
+        sender_name="Admin",
+        date=base + 2,
+        text="/ban 30m",
+        reply_to_msg_id=3,
+    )
+
+    await logger.on_message_deleted(delete_event([4], chat_id=-1001))
+
+    assert len(client.sent) == 1
+    report = client.sent[0][1]
+    assert "<b>В ответ на:</b>" in report
+    assert "Последние сообщения" not in report
+    assert "earlier" not in report
+    assert "target" in report
+    db.close()
+

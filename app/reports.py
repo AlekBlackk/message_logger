@@ -29,6 +29,10 @@ def _when(ts: int) -> str:
     return datetime.fromtimestamp(ts, tz=MSK).strftime("%d.%m.%Y %H:%M:%S MSK")
 
 
+def _when_time(ts: int) -> str:
+    return datetime.fromtimestamp(ts, tz=MSK).strftime("%H:%M")
+
+
 def _mention(name: str | None, entity_id: int | None, username: str | None) -> str:
     esc_name = _esc(name, "неизвестен")
     if username:
@@ -129,12 +133,32 @@ def _reply_line(reply_preview: str | None) -> list[str]:
     return ["<b>В ответ на:</b>", f"<blockquote>{quote}</blockquote>"]
 
 
+def _reply_context_lines(
+    reply_preview: str | None,
+    reply_context: list[StoredMessage] | None = None,
+) -> list[str]:
+    if reply_context and len(reply_context) > 1:
+        author = _esc(reply_context[-1].sender_name, "?")
+        items: list[str] = []
+        for item in reply_context:
+            body = truncate(item.text, 150) or (
+                f"[{item.media_type}]" if item.media_type else "без текста"
+            )
+            items.append(f"[{_when_time(item.date)}] {html.escape(body)}")
+        return [
+            f"<b>Последние сообщения {author}:</b>",
+            "<blockquote>" + "\n".join(items) + "</blockquote>",
+        ]
+    return _reply_line(reply_preview)
+
+
 def format_deleted(
     msg: StoredMessage,
     username: str | None = None,
     sender_username: str | None = None,
     *,
     reply_preview: str | None = None,
+    reply_context: list[StoredMessage] | None = None,
     is_channel_owner: bool = False,
     is_bot: bool = False,
 ) -> str:
@@ -146,7 +170,7 @@ def format_deleted(
         is_channel_owner=is_channel_owner,
         is_bot=is_bot,
     )
-    lines.extend(_reply_line(reply_preview))
+    lines.extend(_reply_context_lines(reply_preview, reply_context))
     lines.append("")
     lines.append(_body(msg.text, msg.media_type))
     return "\n".join(lines)

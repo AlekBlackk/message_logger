@@ -24,6 +24,11 @@ from app.report_bot import ReportBot
 from app.storage import Storage, StoredMessage
 
 _SAFE_EXT_RE = re.compile(r"^\.[A-Za-z0-9]{1,10}$")
+_MUTE_COMMAND_RE = re.compile(r"^/mute(?:@\w+)?(?:\s|$)", re.IGNORECASE)
+# Context window for deleted /mute replies: show up to 5 recent messages by
+# the muted user within 30 minutes of the replied-to message.
+MUTE_CONTEXT_LIMIT = 5
+MUTE_CONTEXT_WINDOW_SEC = 30 * 60
 
 # Telegram accepts at most 100 ids per messages.getMessages call.
 RECONCILE_CHUNK = 100
@@ -381,6 +386,29 @@ class MessageLogger:
         )
         return f"{name}: {body}"
 
+    @staticmethod
+    def _is_mute_command(text: str | None) -> bool:
+        return bool(text and _MUTE_COMMAND_RE.match(text.strip()))
+
+    def mute_reply_context(
+        self, stored: StoredMessage
+    ) -> list[StoredMessage] | None:
+        """For deleted /mute replies, return up to 5 messages by the muted
+        author within 30 minutes of the replied-to message."""
+        if not stored.reply_to_msg_id or not self._is_mute_command(stored.text):
+            return None
+        parent = self.storage.find_message(stored.chat_id, stored.reply_to_msg_id)
+        if parent is None or parent.sender_id is None:
+            return None
+        return self.storage.recent_sender_messages(
+            stored.chat_id,
+            parent.sender_id,
+            until_date=parent.date,
+            until_msg_id=parent.msg_id,
+            since_date=parent.date - MUTE_CONTEXT_WINDOW_SEC,
+            limit=MUTE_CONTEXT_LIMIT,
+        )
+
     # --- sending ----------------------------------------------------------
 
     def _track_report(self, sent) -> None:
@@ -726,6 +754,7 @@ class MessageLogger:
                 self.chat_username(stored.chat_id),
                 self.sender_username(stored.sender_id) or stored.sender_username,
                 reply_preview=self.reply_preview(stored.chat_id, stored.reply_to_msg_id),
+                reply_context=self.mute_reply_context(stored),
                 is_channel_owner=await self.is_channel_owner(stored),
                 is_bot=self.sender_is_bot(stored.sender_id) or stored.sender_is_bot,
             ),
