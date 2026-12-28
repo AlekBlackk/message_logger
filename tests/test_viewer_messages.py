@@ -121,11 +121,25 @@ def test_deleted_tab_sorts_and_filters_by_deleted_at(tmp_path: Path) -> None:
     facets = handler._json.call_args.args[0]
     assert facets["chats"][0]["count"] == 2
 
-    # "all" tab keeps original message date ordering and range filtering.
+    # "all" tab also sorts by latest event time (deletion or edit), so newly deleted old messages stay on top.
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute(
+            "INSERT INTO messages(chat_id, msg_id, chat_title, date, deleted, deleted_at) "
+            "VALUES (1, 4, 'Chat', 50, 0, NULL)"
+        )
+        db.execute(
+            "INSERT INTO edits(chat_id, msg_id, old_text, new_text, date) "
+            "VALUES (1, 4, 'a', 'b', 450)"
+        )
     handler._json.reset_mock()
     handler._messages({"db": ["journal"], "kind": ["all"]})
     all_items = handler._json.call_args.args[0]["items"]
-    assert [item["msg_id"] for item in all_items] == [3, 2, 1]
+    assert [item["msg_id"] for item in all_items] == [1, 4, 3, 2]
+
+    handler._json.reset_mock()
+    handler._messages({"db": ["journal"], "kind": ["edited"]})
+    edited_items = handler._json.call_args.args[0]["items"]
+    assert [item["msg_id"] for item in edited_items] == [4]
 
 
 def test_messages_exposes_is_owner_and_filters_by_owner(tmp_path: Path) -> None:

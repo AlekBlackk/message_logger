@@ -371,6 +371,13 @@ function card(m) {
   return c;
 }
 
+const eventTs = m => {
+  const lastEdit = m.edits.length ? (m.edits[m.edits.length - 1].date || 0) : 0;
+  if (state.kind === "deleted") return m.deleted_at || m.date;
+  if (state.kind === "edited") return lastEdit || m.date;
+  return Math.max(m.deleted_at || 0, lastEdit) || m.date;
+};
+
 async function loadMore() {
   if (state.loading || state.done) return;
   state.loading = true;
@@ -380,7 +387,7 @@ async function loadMore() {
   const list = $("list");
   let lastDay = list.dataset.lastDay || "";
   for (const m of data.items) {
-    const ts = (state.kind === "deleted" && m.deleted_at) ? m.deleted_at : m.date;
+    const ts = eventTs(m);
     const k = dayKey(ts);
     if (k !== lastDay) { { const d = el("div", "day"); d.append(el("span", "", fmtDay(ts))); list.append(d); }; lastDay = k; }
     list.append(card(m));
@@ -606,10 +613,22 @@ def _kind(query: dict) -> str:
     return value if value in ("all", "deleted", "edited") else "deleted"
 
 
+_LAST_EDIT_SQL = "(SELECT MAX(e.date) FROM edits e WHERE e.chat_id = m.chat_id AND e.msg_id = m.msg_id)"
+
+
+def _event_date_expr(kind: str, *, use_deleted_at: bool = True) -> str:
+    if kind == "deleted":
+        return "COALESCE(m.deleted_at, m.date)" if use_deleted_at else "m.date"
+    if kind == "edited":
+        return f"COALESCE({_LAST_EDIT_SQL}, m.date)"
+    if use_deleted_at:
+        return f"MAX(COALESCE(m.deleted_at, 0), COALESCE({_LAST_EDIT_SQL}, 0), CASE WHEN m.deleted_at IS NULL AND {_LAST_EDIT_SQL} IS NULL THEN m.date ELSE 0 END)"
+    return f"COALESCE({_LAST_EDIT_SQL}, m.date)"
+
+
 def _order_by(query: dict, *, use_deleted_at: bool = True) -> str:
-    if _kind(query) == "deleted" and use_deleted_at:
-        return "COALESCE(m.deleted_at, m.date) DESC, m.date DESC, m.msg_id DESC"
-    return "m.date DESC, m.msg_id DESC"
+    expr = _event_date_expr(_kind(query), use_deleted_at=use_deleted_at)
+    return f"{expr} DESC, m.date DESC, m.msg_id DESC"
 
 
 def _is_missing_column(exc: sqlite3.OperationalError) -> bool:
@@ -635,7 +654,7 @@ def _scope(
     where = [conditions[kind]]
     params: list = []
 
-    date_expr = "COALESCE(m.deleted_at, m.date)" if (kind == "deleted" and use_deleted_at) else "m.date"
+    date_expr = _event_date_expr(kind, use_deleted_at=use_deleted_at)
     date_from, date_to = _int_param(query, "from"), _int_param(query, "to")
     if date_from is not None:
         where.append(f"{date_expr} >= ?")
