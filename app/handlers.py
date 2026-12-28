@@ -122,6 +122,10 @@ class MessageLogger:
         allowed = self.watch_senders.get(chat_id)
         if not allowed:
             return True
+        if sender_id is None:
+            # Anonymous supergroup admins arrive with from_id=None;
+            # `/watch <chat> self` records chat_id in watch_senders.
+            return chat_id < 0 and chat_id in allowed
         return sender_id in allowed
 
     # --- name cache -------------------------------------------------------

@@ -425,3 +425,20 @@ async def test_reconcile_chat_stops_immediately_when_chat_unwatched_during_pass(
     assert db.find_message(-1001, 6).deleted is False
     db.close()
 
+
+async def test_reconcile_reports_anonymous_admin_under_self_sender_filter(tmp_path):
+    chat_id = -1002492616054
+    logger, client, db = make_logger(
+        tmp_path, watch={chat_id}, watch_senders={chat_id: {chat_id}}
+    )
+    seed(db, chat_id=chat_id, msg_id=1, sender_id=42, text="member")
+    seed(db, chat_id=chat_id, msg_id=2, sender_id=None, text="anon admin")
+    fetcher(client, present_ids=set())
+
+    assert await logger.reconcile(NOW - 1) == 1
+    assert len(client.sent) == 1
+    assert "anon admin" in client.sent[0][1]
+    assert db.find_message(chat_id, 1).deleted is False
+    assert db.find_message(chat_id, 2).deleted is True
+    db.close()
+

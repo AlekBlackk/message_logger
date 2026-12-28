@@ -595,6 +595,21 @@ def test_alive_ids_filters_by_sender_ids(tmp_path):
     db.close()
 
 
+def test_alive_ids_includes_null_sender_for_supergroup_self_filter(tmp_path):
+    db = open_db(tmp_path)
+    db.save_message(make_msg(chat_id=-1001, msg_id=1, sender_id=None, date=100))
+    db.save_message(make_msg(chat_id=-1001, msg_id=2, sender_id=-1001, date=200))
+    db.save_message(make_msg(chat_id=-1001, msg_id=3, sender_id=42, date=300))
+    # DM (positive chat_id): sender_id=None is an outgoing DM without from_id, not an anonymous admin.
+    db.save_message(make_msg(chat_id=555, msg_id=10, is_channel=False, sender_id=None, date=100))
+    db.save_message(make_msg(chat_id=555, msg_id=11, is_channel=False, sender_id=555, date=200))
+
+    assert db.alive_ids(-1001, 0, sender_ids={-1001}) == [1, 2]
+    assert db.alive_ids(-1001, 0, sender_ids={42}) == [3]
+    assert db.alive_ids(555, 0, sender_ids={555}) == [11]
+    db.close()
+
+
 def test_find_cached_sender(tmp_path):
     db = open_db(tmp_path)
     assert db.find_cached_sender(-1001, 42) == (False, None)

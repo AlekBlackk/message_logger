@@ -87,3 +87,42 @@ def test_messages_returns_deleted_at_and_handles_legacy_schema(tmp_path: Path) -
     legacy_item = handler._json.call_args.args[0]["items"][0]
     assert legacy_item["deleted"] is True
     assert legacy_item["deleted_at"] is None
+
+
+def test_deleted_tab_sorts_and_filters_by_deleted_at(tmp_path: Path) -> None:
+    path = tmp_path / "journal.db"
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executescript(SCHEMA)
+        db.executemany(
+            "INSERT INTO messages(chat_id, msg_id, chat_title, date, deleted, deleted_at) "
+            "VALUES (?, ?, 'Chat', ?, 1, ?)",
+            [
+                (1, 1, 100, 500),   # sent earliest, deleted latest
+                (1, 2, 300, 305),   # sent middle, deleted earliest
+                (1, 3, 400, None),  # legacy row without deleted_at -> falls back to date=400
+            ],
+        )
+    handler = object.__new__(ViewerHandler)
+    handler.databases = {"journal": path}
+    handler._json = Mock()
+
+    handler._messages({"db": ["journal"], "kind": ["deleted"]})
+    items = handler._json.call_args.args[0]["items"]
+    assert [item["msg_id"] for item in items] == [1, 3, 2]
+
+    # Date range on deleted tab uses deletion time: msg 1 (sent 100, deleted 500) matches [400, 600).
+    handler._json.reset_mock()
+    handler._messages({"db": ["journal"], "kind": ["deleted"], "from": ["400"], "to": ["600"]})
+    ranged = handler._json.call_args.args[0]["items"]
+    assert [item["msg_id"] for item in ranged] == [1, 3]
+
+    handler._json.reset_mock()
+    handler._facets({"db": ["journal"], "kind": ["deleted"], "from": ["400"], "to": ["600"]})
+    facets = handler._json.call_args.args[0]
+    assert facets["chats"][0]["count"] == 2
+
+    # "all" tab keeps original message date ordering and range filtering.
+    handler._json.reset_mock()
+    handler._messages({"db": ["journal"], "kind": ["all"]})
+    all_items = handler._json.call_args.args[0]["items"]
+    assert [item["msg_id"] for item in all_items] == [3, 2, 1]

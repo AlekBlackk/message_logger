@@ -372,8 +372,9 @@ async function loadMore() {
   const list = $("list");
   let lastDay = list.dataset.lastDay || "";
   for (const m of data.items) {
-    const k = dayKey(m.date);
-    if (k !== lastDay) { { const d = el("div", "day"); d.append(el("span", "", fmtDay(m.date))); list.append(d); }; lastDay = k; }
+    const ts = (state.kind === "deleted" && m.deleted_at) ? m.deleted_at : m.date;
+    const k = dayKey(ts);
+    if (k !== lastDay) { { const d = el("div", "day"); d.append(el("span", "", fmtDay(ts))); list.append(d); }; lastDay = k; }
     list.append(card(m));
   }
   list.dataset.lastDay = lastDay;
@@ -583,7 +584,22 @@ def _int_param(query: dict, key: str) -> int | None:
     return int(value) if value.lstrip("-").isdigit() else None
 
 
-def _scope(query: dict, *, with_filters: bool) -> tuple[str, list]:
+def _kind(query: dict) -> str:
+    value = query.get("kind", ["deleted"])[0]
+    return value if value in ("all", "deleted", "edited") else "deleted"
+
+
+def _order_by(query: dict, *, use_deleted_at: bool = True) -> str:
+    if _kind(query) == "deleted" and use_deleted_at:
+        return "COALESCE(m.deleted_at, m.date) DESC, m.date DESC, m.msg_id DESC"
+    return "m.date DESC, m.msg_id DESC"
+
+
+def _is_missing_deleted_at(exc: sqlite3.OperationalError) -> bool:
+    return "deleted_at" in str(exc)
+
+
+def _scope(query: dict, *, with_filters: bool, use_deleted_at: bool = True) -> tuple[str, list]:
     """WHERE clause for the chosen kind and date range; with_filters adds chat/sender/media/search.
 
     Facets (the dropdown contents) use the kind and date range only, so the
@@ -591,15 +607,17 @@ def _scope(query: dict, *, with_filters: bool) -> tuple[str, list]:
     """
     edited = "EXISTS (SELECT 1 FROM edits e WHERE e.chat_id = m.chat_id AND e.msg_id = m.msg_id)"
     conditions = {"deleted": "m.deleted = 1", "edited": edited, "all": f"(m.deleted = 1 OR {edited})"}
-    where = [conditions.get(query.get("kind", ["deleted"])[0], conditions["deleted"])]
+    kind = _kind(query)
+    where = [conditions[kind]]
     params: list = []
 
+    date_expr = "COALESCE(m.deleted_at, m.date)" if (kind == "deleted" and use_deleted_at) else "m.date"
     date_from, date_to = _int_param(query, "from"), _int_param(query, "to")
     if date_from is not None:
-        where.append("m.date >= ?")
+        where.append(f"{date_expr} >= ?")
         params.append(date_from)
     if date_to is not None:
-        where.append("m.date < ?")
+        where.append(f"{date_expr} < ?")
         params.append(date_to)
     if not with_filters:
         return " AND ".join(where), params
@@ -657,27 +675,39 @@ def _delete_scope(payload: dict) -> tuple[str, dict, list | None]:
     return filters["db"], query, keys
 
 
-def _delete_messages(conn: sqlite3.Connection, query: dict, keys: list | None, fingerprint: str | None) -> dict:
-    where, params = _scope(query, with_filters=True)
-    with conn:
-        # Freeze the candidate keys before deleting edits, which are themselves a filter.
-        conn.execute("BEGIN" if fingerprint is None else "BEGIN IMMEDIATE")
-        if keys is not None:
-            conn.execute("CREATE TEMP TABLE picked(chat_id INTEGER, msg_id INTEGER, PRIMARY KEY(chat_id,msg_id)) WITHOUT ROWID")
-            conn.executemany("INSERT OR IGNORE INTO picked VALUES (?,?)", keys)
-            where += " AND (m.chat_id,m.msg_id) IN (SELECT chat_id,msg_id FROM picked)"
-        conn.execute(f"CREATE TEMP TABLE targets AS SELECT m.chat_id,m.msg_id FROM messages m WHERE {where}", params)
-        digest = hashlib.sha256()
-        count = 0
-        for chat, msg in conn.execute("SELECT chat_id,msg_id FROM targets ORDER BY chat_id,msg_id"):
-            digest.update(f"{chat}:{msg};".encode("ascii"))
-            count += 1
-        signature = digest.hexdigest()
-        if fingerprint is not None:
-            if fingerprint != signature:
-                raise SelectionChanged
-            for table in ("edits", "messages"):
-                conn.execute(f"DELETE FROM {table} WHERE (chat_id,msg_id) IN (SELECT chat_id,msg_id FROM targets)")
+def _delete_messages(
+    conn: sqlite3.Connection,
+    query: dict,
+    keys: list | None,
+    fingerprint: str | None,
+    *,
+    use_deleted_at: bool = True,
+) -> dict:
+    where, params = _scope(query, with_filters=True, use_deleted_at=use_deleted_at)
+    try:
+        with conn:
+            # Freeze the candidate keys before deleting edits, which are themselves a filter.
+            conn.execute("BEGIN" if fingerprint is None else "BEGIN IMMEDIATE")
+            if keys is not None:
+                conn.execute("CREATE TEMP TABLE picked(chat_id INTEGER, msg_id INTEGER, PRIMARY KEY(chat_id,msg_id)) WITHOUT ROWID")
+                conn.executemany("INSERT OR IGNORE INTO picked VALUES (?,?)", keys)
+                where += " AND (m.chat_id,m.msg_id) IN (SELECT chat_id,msg_id FROM picked)"
+            conn.execute(f"CREATE TEMP TABLE targets AS SELECT m.chat_id,m.msg_id FROM messages m WHERE {where}", params)
+            digest = hashlib.sha256()
+            count = 0
+            for chat, msg in conn.execute("SELECT chat_id,msg_id FROM targets ORDER BY chat_id,msg_id"):
+                digest.update(f"{chat}:{msg};".encode("ascii"))
+                count += 1
+            signature = digest.hexdigest()
+            if fingerprint is not None:
+                if fingerprint != signature:
+                    raise SelectionChanged
+                for table in ("edits", "messages"):
+                    conn.execute(f"DELETE FROM {table} WHERE (chat_id,msg_id) IN (SELECT chat_id,msg_id FROM targets)")
+    except sqlite3.OperationalError as exc:
+        if use_deleted_at and _is_missing_deleted_at(exc):
+            return _delete_messages(conn, query, keys, fingerprint, use_deleted_at=False)
+        raise
     return {"count": count, "fingerprint": signature}
 
 
@@ -799,20 +829,26 @@ class ViewerHandler(BaseHTTPRequestHandler):
         if conn is None:
             self._json({"chats": [], "senders": [], "media": [], "text_only": 0})
             return
-        where, params = _scope(query, with_filters=False)
-        base = f"FROM messages m WHERE {where}"
-        with conn:
-            chats = conn.execute(
-                f"SELECT m.chat_id, COALESCE(MAX(m.chat_title), CAST(m.chat_id AS TEXT)) AS title, COUNT(*) AS count "
-                f"{base} GROUP BY m.chat_id ORDER BY count DESC", params).fetchall()
-            senders = conn.execute(
-                f"SELECT m.sender_name AS name, COUNT(*) AS count {base} AND m.sender_name IS NOT NULL "
-                f"GROUP BY m.sender_name ORDER BY count DESC LIMIT 300", params).fetchall()
-            media = conn.execute(
-                f"SELECT m.media_type AS type, COUNT(*) AS count {base} AND m.media_type IS NOT NULL "
-                f"GROUP BY m.media_type ORDER BY count DESC", params).fetchall()
-            text_only = conn.execute(f"SELECT COUNT(*) {base} AND m.media_type IS NULL", params).fetchone()[0]
-        conn.close()
+        with closing(conn):
+            for use_deleted_at in (True, False):
+                where, params = _scope(query, with_filters=False, use_deleted_at=use_deleted_at)
+                base = f"FROM messages m WHERE {where}"
+                try:
+                    with conn:
+                        chats = conn.execute(
+                            f"SELECT m.chat_id, COALESCE(MAX(m.chat_title), CAST(m.chat_id AS TEXT)) AS title, COUNT(*) AS count "
+                            f"{base} GROUP BY m.chat_id ORDER BY count DESC", params).fetchall()
+                        senders = conn.execute(
+                            f"SELECT m.sender_name AS name, COUNT(*) AS count {base} AND m.sender_name IS NOT NULL "
+                            f"GROUP BY m.sender_name ORDER BY count DESC LIMIT 300", params).fetchall()
+                        media = conn.execute(
+                            f"SELECT m.media_type AS type, COUNT(*) AS count {base} AND m.media_type IS NOT NULL "
+                            f"GROUP BY m.media_type ORDER BY count DESC", params).fetchall()
+                        text_only = conn.execute(f"SELECT COUNT(*) {base} AND m.media_type IS NULL", params).fetchone()[0]
+                    break
+                except sqlite3.OperationalError as exc:
+                    if not (use_deleted_at and _is_missing_deleted_at(exc)):
+                        raise
         self._json({
             "chats": [dict(r) for r in chats], "senders": [dict(r) for r in senders],
             "media": [dict(r) for r in media], "text_only": text_only,
@@ -824,19 +860,26 @@ class ViewerHandler(BaseHTTPRequestHandler):
         if conn is None:
             self._json({"items": [], "has_more": False, "total": 0})
             return
-        where, params = _scope(query, with_filters=True)
         offset = max(_int_param(query, "offset") or 0, 0)
-        with conn:
-            total = conn.execute(f"SELECT COUNT(*) FROM messages m WHERE {where}", params).fetchone()[0] if offset == 0 else None
-            rows = conn.execute(
-                f"SELECT m.* FROM messages m WHERE {where} ORDER BY m.date DESC, m.msg_id DESC LIMIT ? OFFSET ?",
-                (*params, PAGE_SIZE + 1, offset),
-            ).fetchall()
-            page = rows[:PAGE_SIZE]
-            edits = self._page_edits(conn, page)
-            items = [self._item(db_name, row, edits.get((row["chat_id"], row["msg_id"]), []))
-                     for row in page]
-        conn.close()
+        with closing(conn):
+            for use_deleted_at in (True, False):
+                where, params = _scope(query, with_filters=True, use_deleted_at=use_deleted_at)
+                order = _order_by(query, use_deleted_at=use_deleted_at)
+                try:
+                    with conn:
+                        total = conn.execute(f"SELECT COUNT(*) FROM messages m WHERE {where}", params).fetchone()[0] if offset == 0 else None
+                        rows = conn.execute(
+                            f"SELECT m.* FROM messages m WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?",
+                            (*params, PAGE_SIZE + 1, offset),
+                        ).fetchall()
+                        page = rows[:PAGE_SIZE]
+                        edits = self._page_edits(conn, page)
+                        items = [self._item(db_name, row, edits.get((row["chat_id"], row["msg_id"]), []))
+                                 for row in page]
+                    break
+                except sqlite3.OperationalError as exc:
+                    if not (use_deleted_at and _is_missing_deleted_at(exc)):
+                        raise
         payload = {"items": items, "has_more": len(rows) > PAGE_SIZE}
         if total is not None:
             payload["total"] = total

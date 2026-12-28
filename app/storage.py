@@ -287,7 +287,10 @@ class Storage:
         if sender_ids is not None:
             ordered = sorted(sender_ids)
             placeholders = ", ".join("?" for _ in ordered)
-            query += f" AND sender_id IN ({placeholders})"
+            if chat_id < 0 and chat_id in sender_ids:
+                query += f" AND (sender_id IN ({placeholders}) OR sender_id IS NULL)"
+            else:
+                query += f" AND sender_id IN ({placeholders})"
             params.extend(ordered)
         query += " ORDER BY msg_id ASC"
         rows = self.conn.execute(query, params).fetchall()

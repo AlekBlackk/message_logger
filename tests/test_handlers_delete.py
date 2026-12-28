@@ -2006,3 +2006,57 @@ async def test_deleted_non_mute_reply_keeps_single_reply_preview(tmp_path):
     assert "target" in report
     db.close()
 
+
+async def test_deletion_from_anonymous_admin_matches_self_sender_filter(tmp_path):
+    chat_id = -1002492616054
+    logger, client, db = make_logger(
+        tmp_path, watch={chat_id}, watch_senders={chat_id: {chat_id}}
+    )
+    seed(
+        db,
+        chat_id=chat_id,
+        msg_id=10,
+        is_channel=True,
+        sender_id=None,
+        sender_name=None,
+        text="anon admin deletion",
+    )
+    seed(
+        db,
+        chat_id=chat_id,
+        msg_id=11,
+        is_channel=True,
+        sender_id=42,
+        sender_name="Alice",
+        text="regular member deletion",
+    )
+
+    await logger.on_message_deleted(delete_event([10, 11], chat_id=chat_id))
+
+    assert len(client.sent) == 1
+    assert "anon admin deletion" in client.sent[0][1]
+    assert db.find_message(chat_id, 10).deleted is True
+    assert db.find_message(chat_id, 11).deleted is False
+    db.close()
+
+
+async def test_deletion_in_dm_with_none_sender_does_not_match_peer_sender_filter(tmp_path):
+    logger, client, db = make_logger(
+        tmp_path, watch={555}, watch_senders={555: {555}}
+    )
+    seed(
+        db,
+        chat_id=555,
+        msg_id=9,
+        is_channel=False,
+        sender_id=None,
+        sender_name=None,
+        text="outgoing dm",
+    )
+
+    await logger.on_message_deleted(delete_event([9], chat_id=None))
+
+    assert client.sent == []
+    assert db.find_message(555, 9).deleted is False
+    db.close()
+

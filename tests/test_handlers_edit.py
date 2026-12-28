@@ -233,3 +233,21 @@ async def test_edit_from_bot_has_bot_badge(tmp_path):
     assert "<b>Автор:</b> 🤖 " in client.sent[0][1]
     db.close()
 
+
+async def test_edit_from_anonymous_admin_matches_self_sender_filter(tmp_path):
+    chat_id = -1002492616054
+    logger, client, db = make_logger(
+        tmp_path, watch={chat_id}, watch_senders={chat_id: {chat_id}}
+    )
+    seed(db, chat_id=chat_id, msg_id=5, sender_id=None, sender_name=None, text="old anon")
+
+    await logger.on_message_edited(
+        fake_event(chat_id=chat_id, msg_id=5, sender_id=None, text="new anon")
+    )
+
+    assert len(client.sent) == 1
+    assert "old anon" in client.sent[0][1]
+    assert "new anon" in client.sent[0][1]
+    assert len(db.get_edits(chat_id, 5)) == 1
+    db.close()
+
