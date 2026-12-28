@@ -126,3 +126,36 @@ def test_deleted_tab_sorts_and_filters_by_deleted_at(tmp_path: Path) -> None:
     handler._messages({"db": ["journal"], "kind": ["all"]})
     all_items = handler._json.call_args.args[0]["items"]
     assert [item["msg_id"] for item in all_items] == [3, 2, 1]
+
+
+def test_messages_exposes_is_owner_and_filters_by_owner(tmp_path: Path) -> None:
+    path = tmp_path / "journal.db"
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executescript(SCHEMA)
+        db.executemany(
+            "INSERT INTO messages(chat_id, msg_id, is_channel, chat_title, sender_id, sender_name, date, deleted, deleted_at, sender_is_owner) "
+            "VALUES (?, ?, ?, 'помойка', ?, ?, ?, 1, ?, ?)",
+            [
+                (-1001, 1, 1, -1009, "почему лоли плачет", 100, 500, 1),  # linked channel owner
+                (-1001, 2, 1, None, None, 200, 400, 0),                   # anon supergroup admin
+                (-1001, 3, 1, 42, "Alice", 300, 300, 0),                  # regular member
+                (-1001, 4, 1, -1008, "чужой канал", 350, 350, 0),         # foreign channel
+            ],
+        )
+    handler = object.__new__(ViewerHandler)
+    handler.databases = {"journal": path}
+    handler._json = Mock()
+
+    handler._messages({"db": ["journal"], "kind": ["deleted"]})
+    all_items = handler._json.call_args.args[0]["items"]
+    by_id = {item["msg_id"]: item for item in all_items}
+    assert by_id[1]["is_owner"] is True
+    assert by_id[2]["is_owner"] is True
+    assert by_id[3]["is_owner"] is False
+    assert by_id[4]["is_owner"] is False
+
+    handler._json.reset_mock()
+    handler._messages({"db": ["journal"], "kind": ["deleted"], "owner": ["1"]})
+    owner_items = handler._json.call_args.args[0]["items"]
+    assert [item["msg_id"] for item in owner_items] == [1, 2]
+    assert handler._json.call_args.args[0]["total"] == 2

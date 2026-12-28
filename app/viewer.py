@@ -97,6 +97,8 @@ select { max-width: 200px }
 .seg .on { background: var(--selected); color: white }
 .chips button { padding: 6px 9px; border-radius: 16px; font-size: 13px }
 .chips .on, .chips button:hover { background: var(--soft); color: var(--accent) }
+.toggle { font-weight: 600; color: var(--muted) }
+.toggle.on { background: var(--soft); color: var(--accent); border-color: var(--accent) }
 #refresh { font-size: 20px; line-height: 1; min-height: 37px; width: 40px }
 #filter-toggle { display: none }
 .dates { display: flex; gap: 6px; align-items: center; color: var(--muted) }
@@ -176,6 +178,7 @@ a.name:hover, .link:hover { text-decoration: underline }
   <select id="chat" title="Чат"></select>
   <select id="sender" title="Отправитель"></select>
   <select id="media" title="Вложение"></select>
+  <button id="owner-only" class="toggle" aria-pressed="false" title="Только сообщения владельцев и админов групп">👑 Владельцы</button>
   <div class="chips" id="chips">
     <button data-d="all" class="on">Всё</button><button data-d="0">Сегодня</button><button data-d="1">Вчера</button><button data-d="7">7 дн</button><button data-d="30">30 дн</button>
   </div>
@@ -196,7 +199,7 @@ a.name:hover, .link:hover { text-decoration: underline }
 <button id="top" hidden>↑ Вверх</button>
 <script>
 const $ = id => document.getElementById(id);
-const state = {db: "", chat: "", sender: "", media: "", kind: "all", q: "", from: "", to: "", offset: 0, loading: false, done: false, gen: 0};
+const state = {db: "", chat: "", sender: "", media: "", owner: "", kind: "all", q: "", from: "", to: "", offset: 0, loading: false, done: false, gen: 0};
 const picked = new Map();
 let deleting = false;
 const fmtTime = ts => new Date(ts * 1000).toLocaleTimeString("ru-RU", {hour: "2-digit", minute: "2-digit", second: "2-digit"});
@@ -227,7 +230,7 @@ function range() {
 }
 
 function filters() {
-  return {db: state.db, kind: state.kind, chat: state.chat, sender: state.sender, media: state.media, q: state.q, ...range()};
+  return {db: state.db, kind: state.kind, chat: state.chat, sender: state.sender, media: state.media, owner: state.owner, q: state.q, ...range()};
 }
 
 function mediaBlock(m) {
@@ -248,9 +251,10 @@ function mediaBlock(m) {
   return box;
 }
 
-// A t.me/<username> link always opens the profile. tg://user?id= only works when
-// the local Telegram app already knows that user; otherwise it just opens the app.
-const profileUrl = m => m.sender_username ? "https://t.me/" + m.sender_username : "tg://user?id=" + m.sender_id;
+// A t.me/<username> link always opens the profile. tg://user?id= only works for
+// positive user IDs when the local Telegram app already knows that user.
+const profileUrl = m => m.sender_username ? "https://t.me/" + m.sender_username : (m.sender_id > 0 ? "tg://user?id=" + m.sender_id : "");
+const displayName = m => m.sender_name || (m.is_owner ? (m.chat_title || "Владелец") : "—");
 const avatarColor = id => "hsl(" + (Math.abs(Number(id) || 0) * 47 % 360) + " 40% 32%)";
 
 const URL_RE = /(https?:\/\/[^\s<>"]+|(?:^|(?<=\s))(?:t\.me|www\.)[^\s<>"]+)/g;
@@ -274,9 +278,11 @@ function linkify(text) {
 }
 
 function avatar(m) {
-  const a = el(m.sender_id ? "a" : "div", "ava", (m.sender_name || "?").trim().charAt(0).toUpperCase() || "?");
-  a.style.background = avatarColor(m.sender_id);
-  if (m.sender_id) { a.href = profileUrl(m); a.title = "Открыть профиль в Telegram"; }
+  const url = profileUrl(m);
+  const label = displayName(m);
+  const a = el(url ? "a" : "div", "ava", (label === "—" ? "?" : label.trim().charAt(0).toUpperCase()) || "?");
+  a.style.background = avatarColor(m.sender_id ?? m.chat_id);
+  if (url) { a.href = url; a.title = "Открыть профиль в Telegram"; }
   return a;
 }
 
@@ -307,8 +313,10 @@ function card(m) {
   };
   const body = el("div", "body");
   const meta = el("div", "meta");
-  const name = el(m.sender_id ? "a" : "span", "name", m.sender_name || "—");
-  if (m.sender_id) { name.href = profileUrl(m); name.title = "Открыть профиль в Telegram"; }
+  const url = profileUrl(m);
+  const label = (m.is_owner ? "👑 " : "") + displayName(m);
+  const name = el(url ? "a" : "span", "name", label);
+  if (url) { name.href = url; name.title = "Открыть профиль в Telegram"; }
   meta.append(name);
   if (m.sender_username) meta.append(el("span", "", "@" + m.sender_username));
   if (m.sender_id) {
@@ -396,7 +404,7 @@ function resetList() {
   state.gen++; state.offset = 0; state.done = false; state.loading = false;
   textObserver.disconnect();
   $("list").replaceChildren(); $("list").dataset.lastDay = "";
-  const active = [state.chat, state.sender, state.media, state.from || state.to].filter(Boolean).length;
+  const active = [state.chat, state.sender, state.media, state.owner, state.from || state.to].filter(Boolean).length;
   $("filter-toggle").textContent = active ? "Фильтры · " + active : "Фильтры";
   $("sentinel").textContent = "";
   window.scrollTo(0, 0);
@@ -520,6 +528,13 @@ async function init() {
   $("db").hidden = dbs.length < 2;
   $("db").onchange = e => { state.db = e.target.value; state.chat = state.sender = state.media = ""; reloadAll(); };
   for (const key of ["chat", "sender", "media"]) $(key).onchange = e => { state[key] = e.target.value; resetList(); };
+  $("owner-only").onclick = e => {
+    state.owner = state.owner ? "" : "1";
+    const on = Boolean(state.owner);
+    e.currentTarget.classList.toggle("on", on);
+    e.currentTarget.setAttribute("aria-pressed", String(on));
+    resetList();
+  };
   let t;
   $("q").oninput = e => {
     clearTimeout(t);
@@ -541,7 +556,9 @@ async function init() {
   for (const id of ["from", "to"]) $(id).onchange = e => { state[id] = e.target.value; setChip(""); reloadAll(); };
   $("reset").onclick = () => {
     clearTimeout(t);
-    state.chat = state.sender = state.media = state.q = ""; $("q").value = "";
+    state.chat = state.sender = state.media = state.owner = state.q = ""; $("q").value = "";
+    $("owner-only").classList.remove("on");
+    $("owner-only").setAttribute("aria-pressed", "false");
     applyChip("all");
   };
   $("refresh").onclick = reloadAll;
@@ -595,11 +612,18 @@ def _order_by(query: dict, *, use_deleted_at: bool = True) -> str:
     return "m.date DESC, m.msg_id DESC"
 
 
-def _is_missing_deleted_at(exc: sqlite3.OperationalError) -> bool:
-    return "deleted_at" in str(exc)
+def _is_missing_column(exc: sqlite3.OperationalError) -> bool:
+    text = str(exc)
+    return "deleted_at" in text or "sender_is_owner" in text
 
 
-def _scope(query: dict, *, with_filters: bool, use_deleted_at: bool = True) -> tuple[str, list]:
+def _scope(
+    query: dict,
+    *,
+    with_filters: bool,
+    use_deleted_at: bool = True,
+    use_sender_is_owner: bool = True,
+) -> tuple[str, list]:
     """WHERE clause for the chosen kind and date range; with_filters adds chat/sender/media/search.
 
     Facets (the dropdown contents) use the kind and date range only, so the
@@ -630,6 +654,13 @@ def _scope(query: dict, *, with_filters: bool, use_deleted_at: bool = True) -> t
     if sender:
         where.append("m.sender_name = ?")
         params.append(sender)
+    if query.get("owner", [""])[0] == "1":
+        if use_sender_is_owner:
+            where.append(
+                "(m.sender_is_owner = 1 OR (m.is_channel = 1 AND (m.sender_id IS NULL OR m.sender_id = m.chat_id)))"
+            )
+        else:
+            where.append("(m.is_channel = 1 AND (m.sender_id IS NULL OR m.sender_id = m.chat_id))")
     media = query.get("media", [""])[0]
     if media == "none":
         where.append("m.media_type IS NULL")
@@ -661,6 +692,9 @@ def _delete_scope(payload: dict) -> tuple[str, dict, list | None]:
                 raise ValueError("Некорректный числовой фильтр.")
             if not -(2**63) <= int(value) < 2**63:
                 raise ValueError("Числовой фильтр вне диапазона.")
+        elif key == "owner":
+            if value not in ("", "1"):
+                raise ValueError("Некорректный фильтр владельцев.")
         elif key not in ("db", "kind", "chat", "sender", "media", "q") or not isinstance(value, str):
             raise ValueError("Некорректный фильтр.")
     query = {key: [str(value)] for key, value in filters.items()}
@@ -682,8 +716,14 @@ def _delete_messages(
     fingerprint: str | None,
     *,
     use_deleted_at: bool = True,
+    use_sender_is_owner: bool = True,
 ) -> dict:
-    where, params = _scope(query, with_filters=True, use_deleted_at=use_deleted_at)
+    where, params = _scope(
+        query,
+        with_filters=True,
+        use_deleted_at=use_deleted_at,
+        use_sender_is_owner=use_sender_is_owner,
+    )
     try:
         with conn:
             # Freeze the candidate keys before deleting edits, which are themselves a filter.
@@ -705,8 +745,10 @@ def _delete_messages(
                 for table in ("edits", "messages"):
                     conn.execute(f"DELETE FROM {table} WHERE (chat_id,msg_id) IN (SELECT chat_id,msg_id FROM targets)")
     except sqlite3.OperationalError as exc:
-        if use_deleted_at and _is_missing_deleted_at(exc):
-            return _delete_messages(conn, query, keys, fingerprint, use_deleted_at=False)
+        if (use_deleted_at or use_sender_is_owner) and _is_missing_column(exc):
+            return _delete_messages(
+                conn, query, keys, fingerprint, use_deleted_at=False, use_sender_is_owner=False
+            )
         raise
     return {"count": count, "fingerprint": signature}
 
@@ -847,7 +889,7 @@ class ViewerHandler(BaseHTTPRequestHandler):
                         text_only = conn.execute(f"SELECT COUNT(*) {base} AND m.media_type IS NULL", params).fetchone()[0]
                     break
                 except sqlite3.OperationalError as exc:
-                    if not (use_deleted_at and _is_missing_deleted_at(exc)):
+                    if not (use_deleted_at and _is_missing_column(exc)):
                         raise
         self._json({
             "chats": [dict(r) for r in chats], "senders": [dict(r) for r in senders],
@@ -862,9 +904,14 @@ class ViewerHandler(BaseHTTPRequestHandler):
             return
         offset = max(_int_param(query, "offset") or 0, 0)
         with closing(conn):
-            for use_deleted_at in (True, False):
-                where, params = _scope(query, with_filters=True, use_deleted_at=use_deleted_at)
-                order = _order_by(query, use_deleted_at=use_deleted_at)
+            for use_new_cols in (True, False):
+                where, params = _scope(
+                    query,
+                    with_filters=True,
+                    use_deleted_at=use_new_cols,
+                    use_sender_is_owner=use_new_cols,
+                )
+                order = _order_by(query, use_deleted_at=use_new_cols)
                 try:
                     with conn:
                         total = conn.execute(f"SELECT COUNT(*) FROM messages m WHERE {where}", params).fetchone()[0] if offset == 0 else None
@@ -878,7 +925,7 @@ class ViewerHandler(BaseHTTPRequestHandler):
                                  for row in page]
                     break
                 except sqlite3.OperationalError as exc:
-                    if not (use_deleted_at and _is_missing_deleted_at(exc)):
+                    if not (use_new_cols and _is_missing_column(exc)):
                         raise
         payload = {"items": items, "has_more": len(rows) > PAGE_SIZE}
         if total is not None:
@@ -909,16 +956,24 @@ class ViewerHandler(BaseHTTPRequestHandler):
             media_mime = mimetypes.guess_type(row["media_path"])[0]
             if media_mime and media_mime.startswith("video/"):
                 preview_url = f"/preview?{query}"
+        keys = set(row.keys())
+        is_channel = bool(row["is_channel"]) if "is_channel" in keys else False
+        is_owner = (
+            bool(row["sender_is_owner"])
+            if "sender_is_owner" in keys and row["sender_is_owner"]
+            else bool(is_channel and (row["sender_id"] is None or row["sender_id"] == row["chat_id"]))
+        )
         return {
             "chat_id": row["chat_id"], "msg_id": row["msg_id"], "chat_title": row["chat_title"],
             "sender_id": row["sender_id"], "sender_name": row["sender_name"],
             # The bot adds this column on start; an older database may not have it yet.
-            "sender_username": row["sender_username"] if "sender_username" in row.keys() else None,
+            "sender_username": row["sender_username"] if "sender_username" in keys else None,
+            "is_owner": is_owner,
             "text": row["text"], "media_type": row["media_type"],
             "media_url": media_url, "media_mime": media_mime, "preview_url": preview_url,
             "date": row["date"],
             "deleted": bool(row["deleted"]),
-            "deleted_at": row["deleted_at"] if "deleted_at" in row.keys() else None,
+            "deleted_at": row["deleted_at"] if "deleted_at" in keys else None,
             "edits": edits,
         }
 

@@ -200,6 +200,8 @@ class MessageLogger:
             raw_id = getattr(getattr(full, "full_chat", None), "linked_chat_id", None)
             linked = utils.get_peer_id(PeerChannel(raw_id)) if raw_id else None
             self._linked_chats[chat_id] = linked
+            if linked is not None:
+                self.storage.mark_sender_owner(chat_id, linked)
             return linked
         except Exception:
             self.log.warning(
@@ -210,6 +212,8 @@ class MessageLogger:
     async def is_channel_owner(self, stored: StoredMessage) -> bool:
         """True when a channel/supergroup message was sent as the chat itself
         (channel post or anonymous admin) or as its linked broadcast channel."""
+        if stored.sender_is_owner:
+            return True
         if not stored.is_channel:
             return False
         # Anonymous admins in supergroups arrive with from_id=None and post=False,
@@ -221,6 +225,12 @@ class MessageLogger:
         if stored.sender_id == stored.chat_id:
             return True
         return stored.sender_id == await self._linked_chat_id(stored.chat_id)
+
+    async def backfill_channel_owners(self) -> None:
+        """Mark historical linked-channel messages stored before sender_is_owner existed."""
+        for chat_id in self.storage.chats_with_unmarked_channel_senders():
+            if self.is_tracked(chat_id):
+                await self._linked_chat_id(chat_id)
 
     # --- storing ----------------------------------------------------------
 
@@ -248,6 +258,11 @@ class MessageLogger:
         is_bot = self.sender_is_bot(sender_id) or bool(getattr(msg_sender, "bot", False))
         if sender_id is not None and is_bot:
             self._sender_is_bot[sender_id] = True
+        is_owner = is_channel and (
+            sender_id is None
+            or sender_id == peer_id
+            or (sender_id < 0 and sender_id == self._linked_chats.get(peer_id))
+        )
         media_type = self._media_label(message) if message.media is not None else None
         row = StoredMessage(
             chat_id=peer_id,
@@ -264,11 +279,20 @@ class MessageLogger:
             reply_to_msg_id=getattr(message, "reply_to_msg_id", None),
             sender_username=self.sender_username(sender_id),
             sender_is_bot=is_bot,
+            sender_is_owner=is_owner,
         )
         # Row first, download second: updates are dispatched concurrently, so a
         # message deleted while its media is still downloading would otherwise
         # reach on_message_deleted before it is cached — and go unreported.
         self.storage.save_message(row, overwrite=overwrite)
+        if (
+            is_channel
+            and sender_id is not None
+            and sender_id < 0
+            and sender_id != peer_id
+            and peer_id not in self._linked_chats
+        ):
+            await self._linked_chat_id(peer_id)
         if media_type is None:
             return
         download_key = (peer_id, message.id)

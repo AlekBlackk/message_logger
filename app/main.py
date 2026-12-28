@@ -306,6 +306,8 @@ async def run_account(label: str, cfg: Config, stop: asyncio.Event) -> bool:
         commands_handler.register()
 
         await backfill(client, logger, cfg, watch_ids, stop)
+        if storage.chats_with_unmarked_channel_senders():
+            await logger.backfill_channel_owners()
 
         background.append(asyncio.create_task(retention_loop(cfg, storage, logger)))
         if cfg.reconcile_interval_min > 0:

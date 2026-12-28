@@ -681,3 +681,52 @@ def test_recent_sender_messages_filters_by_window_sender_chat_and_limit(tmp_path
     )
     assert [m.text for m in got] == ["m2", "m3", "m4", "m5", "m6"]
     db.close()
+
+
+def test_sender_is_owner_round_trips_and_marks_linked_sender(tmp_path):
+    db = open_db(tmp_path)
+    db.save_message(make_msg(chat_id=-1001, msg_id=1, sender_id=-1009, sender_is_owner=False))
+    db.save_message(make_msg(chat_id=-1001, msg_id=2, sender_id=-1009, sender_is_owner=False))
+    db.save_message(make_msg(chat_id=-1001, msg_id=3, sender_id=42, sender_is_owner=False))
+    db.save_message(make_msg(chat_id=-1001, msg_id=4, sender_id=-1001, sender_is_owner=True))
+
+    assert db.find_message(-1001, 4).sender_is_owner is True
+    assert db.chats_with_unmarked_channel_senders() == [-1001]
+
+    updated = db.mark_sender_owner(-1001, -1009)
+    assert updated == 2
+    assert db.find_message(-1001, 1).sender_is_owner is True
+    assert db.find_message(-1001, 2).sender_is_owner is True
+    assert db.find_message(-1001, 3).sender_is_owner is False
+    assert db.chats_with_unmarked_channel_senders() == []
+    db.close()
+
+
+def test_migrate_adds_sender_is_owner_and_backfills_anon_and_self_rows(tmp_path):
+    path = tmp_path / "old.db"
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "CREATE TABLE messages (chat_id INTEGER NOT NULL, msg_id INTEGER NOT NULL, "
+        "is_channel INTEGER NOT NULL DEFAULT 0, chat_title TEXT, sender_id INTEGER, "
+        "sender_name TEXT, text TEXT, media_path TEXT, media_type TEXT, "
+        "date INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0, "
+        "PRIMARY KEY (chat_id, msg_id))"
+    )
+    conn.executemany(
+        "INSERT INTO messages(chat_id, msg_id, is_channel, sender_id, date) VALUES (?, ?, ?, ?, 100)",
+        [
+            (-1001, 1, 1, None),    # anon supergroup admin -> owner
+            (-1001, 2, 1, -1001),   # channel/group post as self -> owner
+            (-1001, 3, 1, 42),      # regular member -> not owner
+            (555, 4, 0, None),      # outgoing DM -> not owner
+        ],
+    )
+    conn.commit()
+    conn.close()
+
+    db = Storage(path)
+    assert db.find_message(-1001, 1).sender_is_owner is True
+    assert db.find_message(-1001, 2).sender_is_owner is True
+    assert db.find_message(-1001, 3).sender_is_owner is False
+    assert db.find_message(555, 4).sender_is_owner is False
+    db.close()

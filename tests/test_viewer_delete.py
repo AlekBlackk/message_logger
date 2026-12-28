@@ -81,7 +81,17 @@ def test_replaced_match_requires_new_confirmation(journal: Path) -> None:
     {"mode": "selected", "keys": []}, {"mode": "matching", "keys": []},
     {"mode": "selected", "keys": [[True, 1]]}, {"mode": "other"},
     {"filters": {"kind": "all", "db": "journal"}},
+    {"filters": {"db": "journal", "kind": "deleted", "chat": "", "sender": "", "media": "", "q": "", "owner": "yes"}},
 ])
 def test_invalid_delete_never_defaults_to_bulk(changes: dict) -> None:
     with pytest.raises(ValueError):
         _delete_scope(payload(**changes))
+
+
+def test_delete_scope_accepts_owner_filter() -> None:
+    db, query, keys = _delete_scope(
+        payload(filters={"db": "journal", "kind": "deleted", "chat": "", "sender": "", "media": "", "q": "", "owner": "1"})
+    )
+    assert db == "journal"
+    assert query["owner"] == ["1"]
+    assert keys is None

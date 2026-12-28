@@ -801,3 +801,50 @@ async def test_store_message_reads_bot_flag_from_message_sender_without_cache(tm
     await logger.store_message(ev.message, peer_id=-1001, is_channel=True, chat_title="My Chat")
     assert db.find_message(-1001, 12).sender_is_bot is True
     db.close()
+
+
+async def test_new_message_persists_sender_is_owner_for_anon_self_and_linked_channel(tmp_path):
+    logger, client, db = make_logger(tmp_path)
+    chat_id = -1001182415833
+    linked_raw = 1156119007
+    linked_peer = -1001156119007
+    client.linked_chats[chat_id] = linked_raw
+
+    await logger.on_new_message(fake_event(chat_id=chat_id, msg_id=1, sender_id=None, text="anon"))
+    await logger.on_new_message(fake_event(chat_id=chat_id, msg_id=2, sender_id=chat_id, text="self"))
+    await logger.on_new_message(fake_event(chat_id=chat_id, msg_id=3, sender_id=linked_peer, text="linked"))
+    await logger.on_new_message(fake_event(chat_id=chat_id, msg_id=4, sender_id=-1009999999999, text="foreign"))
+    await logger.on_new_message(fake_event(chat_id=chat_id, msg_id=5, sender_id=42, text="user"))
+
+    assert db.find_message(chat_id, 1).sender_is_owner is True
+    assert db.find_message(chat_id, 2).sender_is_owner is True
+    assert db.find_message(chat_id, 3).sender_is_owner is True
+    assert db.find_message(chat_id, 4).sender_is_owner is False
+    assert db.find_message(chat_id, 5).sender_is_owner is False
+    assert client.full_channel_calls == [chat_id]
+    db.close()
+
+
+async def test_backfill_channel_owners_marks_historical_linked_channel_messages(tmp_path):
+    logger, client, db = make_logger(tmp_path)
+    chat_id = -1001182415833
+    client.linked_chats[chat_id] = 1156119007
+    db.save_message(
+        StoredMessage(
+            chat_id=chat_id,
+            msg_id=10,
+            is_channel=True,
+            chat_title="помойка",
+            sender_id=-1001156119007,
+            sender_name="почему лоли плачет",
+            text="old linked msg",
+            media_path=None,
+            media_type=None,
+            date=1700000000,
+            deleted=True,
+            sender_is_owner=False,
+        )
+    )
+    await logger.backfill_channel_owners()
+    assert db.find_message(chat_id, 10).sender_is_owner is True
+    db.close()
